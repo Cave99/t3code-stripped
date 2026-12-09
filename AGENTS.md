@@ -1,6 +1,6 @@
 # C3 Code (Corporate T3 Code)
 
-C3 Code is an unofficial fork of [T3 Code](https://github.com/pingdotgg/t3code) adapted for corporate environments: desktop-only, loopback-only, Codex and Claude only, GitHub only, and minimal outbound calls. An Electron app bundles a local Node WebSocket server that wraps the Codex and Claude Code CLIs. Read [STRIPPED.md](STRIPPED.md) first: it lists what this fork kept, what it cut, and what cleanup remains.
+C3 Code is an unofficial fork of [T3 Code](https://github.com/pingdotgg/t3code) adapted for corporate environments: desktop-only, loopback-only, Codex, Claude, and GitHub Copilot only, GitHub only, and minimal outbound calls. An Electron app bundles a local Node WebSocket server that wraps the Codex, Claude Code, and GitHub Copilot CLIs. Read [STRIPPED.md](STRIPPED.md) first: it lists what this fork kept, what it cut, and what cleanup remains.
 
 You can think of it as an open source "bring-your-own-subscription" alternative to apps like Claude Desktop and the Codex app.
 
@@ -26,7 +26,7 @@ Of note: contributions often come from C3 Code itself. Be careful about accessin
 - **we, us, and maintainers** mean the people building this fork. These are who you are talking to now.
 - **user** means the person using C3 Code to direct coding agents.
 - **agent** means the coding agent a user runs inside C3 Code. Depending on context, that may also include you.
-- **provider** means the agent runtime C3 Code talks to: Codex or Claude.
+- **provider** means the agent runtime C3 Code talks to: Codex, Claude, or GitHub Copilot.
 - **client** means the Electron renderer.
 - **environment** means the one running local server and the machine, filesystem, provider credentials, and state it owns.
 - **project** means an environment-local workspace record rooted at a directory.
@@ -45,7 +45,7 @@ Of note: contributions often come from C3 Code itself. Be careful about accessin
 The most common defect in this repo is a change that works on the path you tested and is missing everywhere else. Before calling frontend work done, walk this list and say which entries applied:
 
 - **Entry points.** A behavior reachable from the chat view is usually also reachable from Settings, the command palette, and a keybinding. Fixing one is not fixing the feature.
-- **Providers.** Codex and Claude each have an adapter. Provider-shaped features need a decision per adapter, even if the decision is "not supported here".
+- **Providers.** Codex, Claude, and GitHub Copilot each have an adapter. Provider-shaped features need a decision per adapter, even if the decision is "not supported here".
 - **Agents.** A capability a user can trigger is usually one an agent should reach through MCP tools. That only works when it is a service method, not handler code.
 - **Contracts.** Anything crossing the wire is typed in `packages/contracts`. Change the schema and the server, renderer, and desktop all follow.
 - **Reverse states.** If you added a way in, add the way out and the way to see it. Snooze needs unsnooze. Close needs reopen. A one-way door is a bug.

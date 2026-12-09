@@ -30,7 +30,7 @@ const mergeProviderModels = (
 };
 
 /** Supported drivers lead; unknown drivers retain a stable generic ordering. */
-const BUILT_IN_DRIVER_ORDER: ReadonlyArray<string> = ["codex", "claudeAgent"];
+const BUILT_IN_DRIVER_ORDER: ReadonlyArray<string> = ["codex", "claudeAgent", "copilot"];
 
 const driverRank = (driver: string): number => {
   const index = BUILT_IN_DRIVER_ORDER.indexOf(driver);

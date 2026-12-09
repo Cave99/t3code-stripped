@@ -914,7 +914,7 @@ describe("ServerSettings removed provider settings", () => {
       providers: { cursor: { enabled: true }, opencode: { serverUrl: "http://127.0.0.1:4096" } },
       enableAgentDeviceAccess: true,
     });
-    expect(Object.keys(decoded.providers).toSorted()).toEqual(["claudeAgent", "codex"]);
+    expect(Object.keys(decoded.providers).toSorted()).toEqual(["claudeAgent", "codex", "copilot"]);
     expect(decoded).not.toHaveProperty("enableAgentDeviceAccess");
   });
   it("ignores Bitbucket credentials saved by older builds", () => {

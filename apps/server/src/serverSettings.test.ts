@@ -736,6 +736,47 @@ it.layer(NodeServices.layer)("server settings", (it) => {
     }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
 
+  it.effect("carries upstream ACP Registry Copilot instances over to the copilot driver", () =>
+    Effect.gen(function* () {
+      const serverConfig = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fileSystem.writeFileString(
+        serverConfig.settingsPath,
+        [
+          '{"providerInstances":{',
+          '"acpRegistry_github_copilot":{"driver":"acpRegistry","displayName":"GitHub Copilot",',
+          '"config":{"agentId":"github-copilot-cli","authMethodId":"github","customModels":["gpt-5.5"]}},',
+          '"acpRegistry_local":{"driver":"acpRegistry","enabled":false,',
+          '"config":{"source":"local","commandPath":"/opt/bin/copilot"}},',
+          '"acpRegistry_gemini":{"driver":"acpRegistry","config":{"agentId":"gemini"}}}}',
+        ].join(""),
+      );
+
+      const settings = yield* serverSettings.getSettings;
+
+      // Same instance id, so stored threads keep routing to it.
+      assert.deepEqual(
+        settings.providerInstances[ProviderInstanceId.make("acpRegistry_github_copilot")],
+        {
+          driver: ProviderDriverKind.make("copilot"),
+          displayName: "GitHub Copilot",
+          config: { customModels: ["gpt-5.5"] },
+        },
+      );
+      assert.deepEqual(settings.providerInstances[ProviderInstanceId.make("acpRegistry_local")], {
+        driver: ProviderDriverKind.make("copilot"),
+        enabled: false,
+        config: { binaryPath: "/opt/bin/copilot" },
+      });
+      // Other registry agents are not restored and stay as they were.
+      assert.deepEqual(settings.providerInstances[ProviderInstanceId.make("acpRegistry_gemini")], {
+        driver: ProviderDriverKind.make("acpRegistry"),
+        config: { agentId: "gemini" },
+      });
+    }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
   it.effect("folds in-config enabled flags arriving through updates", () =>
     Effect.gen(function* () {
       const serverSettings = yield* ServerSettingsModule.ServerSettingsService;

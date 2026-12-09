@@ -23,6 +23,16 @@ describe("resolveProviderInstanceDisplayName", () => {
       expect(providerInstanceInitials(label)).toHaveLength(2);
     },
   );
+  it("names a Copilot instance carried over from upstream's ACP Registry by its brand", () => {
+    expect(
+      resolveProviderInstanceDisplayName({
+        instanceId: ProviderInstanceId.make("acpRegistry_github_copilot"),
+        driver: ProviderDriverKind.make("copilot"),
+        displayName: "GitHub Copilot",
+      }),
+    ).toBe("GitHub Copilot");
+  });
+
   it("keeps a snapshot name that differs from the brand label", () => {
     expect(
       resolveProviderInstanceDisplayName({

@@ -1,16 +1,16 @@
 # C3 Code (Corporate T3 Code)
 
-C3 Code is an unofficial fork for corporate environments, built from [upstream T3 Code](https://github.com/pingdotgg/t3code): one Electron surface, one local backend, and Codex and Claude Code. The cuts reduce dependencies, connection machinery, and runtime branches so maintenance and performance work focus on that surface.
+C3 Code is an unofficial fork for corporate environments, built from [upstream T3 Code](https://github.com/pingdotgg/t3code): one Electron surface, one local backend, and Codex, Claude Code, and GitHub Copilot. The cuts reduce dependencies, connection machinery, and runtime branches so maintenance and performance work focus on that surface.
 
 ## What was cut, and why
 
 - **Surfaces:** the mobile app, marketing site, relay infrastructure, and hosted web app. `apps/web` remains only as Electron's renderer; maintaining one surface keeps the fork focused.
 - **Network reach:** T3 Connect/cloud, Clerk auth, pairing, Tailscale, tunnels/network exposure, SSH environments, WSL backends, remote editor opening, and `dev --share`. The backend binds to loopback; local-only operation removes remote provisioning and trust machinery.
-- **Providers:** Cursor, Grok, OpenCode, Pi, Antigravity, and the ACP registry. Codex and Claude cover the fork's intended use without carrying extra adapters, settings, and dependencies. Cursor remains usable as a local editor.
+- **Providers:** Cursor, Grok, OpenCode, Pi, Antigravity, and the ACP registry. Codex, Claude, and GitHub Copilot (restored as a dedicated `copilot` driver over ACP) cover the fork's intended use without carrying extra adapters, settings, and dependencies. Cursor remains usable as a local editor.
 - **Forges:** GitLab, Bitbucket, Azure DevOps, and Forgejo. GitHub alone backs source-control integration and pull-request review, reducing host-specific branches.
 - **Features:** the device panel and its MCP tools, scheduled tasks and their MCP tools, browser cookie import, auto-updater/release notes, server self-update, and server CLI subcommands other than `claudeHistory` and `trace`. These cuts keep device management, recurring automation, and distribution services outside the desktop coding workflow. The internal scheduler remains for usage-limit recovery.
 - **Outbound calls:** PostHog product telemetry, CLIProxyAPI usage hubs, Claude reset-credit claims made with the CLI's stored login, npm registry version checks, upstream model-manifest fetches, and stored Bitbucket credentials. The app no longer sends data to analytics or reuses provider credentials outside the official CLIs. CLI-reported usage limits, Codex reset credits, and Homebrew update checks remain. Model metadata comes only from the bundled manifest. Inline HTML previews need a real browser engine, so the app and the offline dev kit bundle a pinned, SHA-256-checked headless Chrome (about 100 MB per download) instead of fetching it from `storage.googleapis.com` on first use. Only builds without a bundled copy, such as universal macOS builds and plain source checkouts, still download it once.
-- **Packages and dependencies:** `effect-acp`, `ssh`, and `tailscale` packages; the Expo/React Native stack; `@cursor/sdk`, `@opencode-ai/sdk`, `@clerk/*`, `electron-updater`, `yauzl`, and `three`. Subsequent dead-code sweeps removed orphaned helpers and 14 unused dependency declarations, keeping installation and packaging smaller.
+- **Packages and dependencies:** `effect-acp` (restored, slimmed for Copilot), `ssh`, and `tailscale` packages; the Expo/React Native stack; `@cursor/sdk`, `@opencode-ai/sdk`, `@clerk/*`, `electron-updater`, `yauzl`, and `three`. Subsequent dead-code sweeps removed orphaned helpers and 14 unused dependency declarations, keeping installation and packaging smaller.
 
 ## How the key systems changed
 
@@ -30,7 +30,7 @@ The relay, SSH, and remote environment drivers and the renderer's inert stubs we
 
 ### Providers
 
-Only Codex and Claude have runtime adapters. Provider IDs remain open strings, and unknown providers get a generic icon and label so stored threads from removed providers still load. This preserves history without enabling those runtimes.
+Codex, Claude, and GitHub Copilot have runtime adapters. Provider IDs remain open strings, and unknown providers get a generic icon and label so stored threads from removed providers still load. This preserves history without enabling those runtimes.
 
 ### Standalone web mode
 
@@ -46,7 +46,7 @@ Tests for cut features were removed by a script matching test blocks against mar
 
 ## What was kept
 
-Codex and Claude Code, the Unsettled/Settled thread sidebar, the right panel (browser and file explorer), Git controls, usage, worktrees, the terminal drawer, Snap Shot, GitHub pull requests, agent MCP tools (including preview/browser), and dev-port auto-detection.
+Codex, Claude Code, and GitHub Copilot, the Unsettled/Settled thread sidebar, the right panel (browser and file explorer), Git controls, usage, worktrees, the terminal drawer, Snap Shot, GitHub pull requests, agent MCP tools (including preview/browser), and dev-port auto-detection.
 
 ## Quick start
 

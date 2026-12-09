@@ -3,18 +3,20 @@ import { type CSSProperties, memo } from "react";
 import { providerInstanceInitials } from "@t3tools/client-runtime/state/provider-instance-display";
 
 import { ProviderDriverKind } from "@t3tools/contracts";
-import { ClaudeAI, Icon, OpenAI } from "../Icons";
+import { ClaudeAI, GitHubCopilotIcon, Icon, OpenAI } from "../Icons";
 
 import { cn } from "~/lib/utils";
 
 const PROVIDER_ICON_BY_PROVIDER: Partial<Record<ProviderDriverKind, Icon>> = {
   [ProviderDriverKind.make("codex")]: OpenAI,
   [ProviderDriverKind.make("claudeAgent")]: ClaudeAI,
+  [ProviderDriverKind.make("copilot")]: GitHubCopilotIcon,
 };
 
 const PROVIDER_TEXT_COLOR_BY_PROVIDER: Partial<Record<ProviderDriverKind, string>> = {
   [ProviderDriverKind.make("codex")]: "text-black dark:text-white",
   [ProviderDriverKind.make("claudeAgent")]: "text-[#d97757]",
+  [ProviderDriverKind.make("copilot")]: "text-black dark:text-white",
 };
 
 export function providerTextColorClassName(driverKind: ProviderDriverKind): string | undefined {

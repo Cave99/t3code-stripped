@@ -6,13 +6,13 @@
 by T3 Tools Inc., adapted for corporate environments. It is not affiliated with or
 endorsed by the upstream project.**
 
-An Electron desktop app for Codex and Claude Code, with a bundled local backend.
+An Electron desktop app for Codex, Claude Code, and GitHub Copilot, with a bundled local backend.
 
 ## What differs from upstream
 
 - Desktop-only and loopback-only: no hosted web app, cloud, remote access, or pairing.
 - No product telemetry. Optional, explicitly configured OpenTelemetry exports remain available.
-- Codex and Claude only, through their official CLIs; GitHub only for source control integration.
+- Codex, Claude, and GitHub Copilot (over ACP, through the official Copilot CLI) only; GitHub only for source control integration.
 - Bundled model manifest; no runtime model-manifest or npm version fetches, and no auto-updater.
 
 Local operation does not mean offline. Remaining outbound calls include the official provider
