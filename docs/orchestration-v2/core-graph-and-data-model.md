@@ -25,7 +25,7 @@ The central separation is:
 - `ContextHandoff`: a materialized portable context artifact used when native transfer is unavailable or insufficient.
 
 Provider IDs remain open strings so persisted history from removed providers stays decodable.
-Only Codex and Claude have runtime adapters; unknown historical providers use generic display labels.
+Codex, Claude, and GitHub Copilot have runtime adapters; unknown historical providers use generic display labels.
 
 Provider-specific lifecycle is preserved in provider refs and diagnostic raw-provider logs. App behavior is driven by app-owned ids, V2-native orchestration events, and graph relationships.
 

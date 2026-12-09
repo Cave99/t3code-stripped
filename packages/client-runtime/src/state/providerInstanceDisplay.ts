@@ -41,7 +41,12 @@ export function resolveProviderInstanceDisplayName(
   const trimmedSnapshotName = snapshot.displayName?.trim();
   const kindLabel = PROVIDER_DISPLAY_NAMES[snapshot.driver] ?? humanizeSlug(snapshot.driver);
   if (trimmedSnapshotName && trimmedSnapshotName !== kindLabel) return trimmedSnapshotName;
-  if (snapshot.instanceId !== defaultInstanceIdForDriver(snapshot.driver)) {
+  if (
+    snapshot.instanceId !== defaultInstanceIdForDriver(snapshot.driver) &&
+    // Copilot instances carried over from upstream's ACP Registry keep their
+    // `acpRegistry…` ids, which name the old driver rather than the instance.
+    !snapshot.instanceId.startsWith("acpRegistry")
+  ) {
     const humanized = humanizeSlug(snapshot.instanceId);
     if (humanized.length > 0) return humanized;
   }

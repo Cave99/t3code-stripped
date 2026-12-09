@@ -118,11 +118,59 @@ const foldProviderInstanceEnabledFlags = (settings: ServerSettings): ServerSetti
   };
 };
 
+// Upstream ran GitHub Copilot as an ACP Registry agent (driver `acpRegistry`).
+// This fork has a dedicated `copilot` driver; carry those instances over under
+// the same instance id so their threads keep routing to Copilot. Other
+// registry agents are left alone and surface as unavailable.
+const LEGACY_ACP_REGISTRY_DRIVER = "acpRegistry";
+const LEGACY_COPILOT_AGENT_ID = "github-copilot-cli";
+const COPILOT_COMMAND_NAME = /^copilot(?:\.exe|\.cmd)?$/i;
+
+const foldLegacyCopilotInstances = (settings: ServerSettings): ServerSettings => {
+  let changed = false;
+  const providerInstances: Record<string, ProviderInstanceConfig> = {};
+  for (const [instanceId, instance] of Object.entries(settings.providerInstances)) {
+    const config =
+      instance.driver === LEGACY_ACP_REGISTRY_DRIVER &&
+      typeof instance.config === "object" &&
+      instance.config !== null &&
+      !Array.isArray(instance.config)
+        ? (instance.config as Record<string, unknown>)
+        : undefined;
+    const commandPath = typeof config?.commandPath === "string" ? config.commandPath.trim() : "";
+    const isCopilot =
+      config !== undefined &&
+      (config.agentId === LEGACY_COPILOT_AGENT_ID ||
+        COPILOT_COMMAND_NAME.test(commandPath.split(/[\\/]/).pop() ?? ""));
+    if (!isCopilot) {
+      providerInstances[instanceId] = instance;
+      continue;
+    }
+    changed = true;
+    providerInstances[instanceId] = {
+      ...instance,
+      driver: ProviderDriverKind.make("copilot"),
+      config: {
+        ...(commandPath ? { binaryPath: commandPath } : {}),
+        ...(Array.isArray(config.customModels) ? { customModels: config.customModels } : {}),
+        ...(typeof config.enabled === "boolean" ? { enabled: config.enabled } : {}),
+      },
+    } satisfies ProviderInstanceConfig;
+  }
+  return changed
+    ? {
+        ...settings,
+        providerInstances: providerInstances as ServerSettings["providerInstances"],
+      }
+    : settings;
+};
+
 const normalizeServerSettings = (
   settings: ServerSettings,
 ): Effect.Effect<ServerSettings, ServerSettingsError> =>
   encodeServerSettings(settings).pipe(
     Effect.flatMap(decodeServerSettings),
+    Effect.map(foldLegacyCopilotInstances),
     Effect.map(foldProviderInstanceEnabledFlags),
     Effect.map((next) => ({ ...next, ...deriveLegacyProjectOverrides(next) })),
     Effect.mapError(
@@ -606,7 +654,7 @@ const make = Effect.gen(function* () {
             ),
           );
 
-    const loaded = foldProviderInstanceEnabledFlags(settings);
+    const loaded = foldProviderInstanceEnabledFlags(foldLegacyCopilotInstances(settings));
     const folded = settingsFileTrusted
       ? foldLegacyProjectSettings(loaded, legacyProjectRows)
       : loaded;

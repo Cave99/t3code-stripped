@@ -9,7 +9,7 @@ A driver kind identifies an integration; an instance identifies one configuratio
 lifecycle. Route work by instance, so two accounts using the same driver do not share mutable
 session or catalog state.
 
-This fork supports Codex and Claude only; the adapters live in
+This fork supports Codex, Claude, and GitHub Copilot; the adapters live in
 [`orchestration-v2/Adapters`](../../apps/server/src/orchestration-v2/Adapters).
 
 ## Setup must not happen as a health-check side effect

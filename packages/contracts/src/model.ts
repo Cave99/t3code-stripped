@@ -145,6 +145,7 @@ export type CustomModelSetting = typeof CustomModelSetting.Type;
 
 const CODEX_DRIVER_KIND = ProviderDriverKind.make("codex");
 const CLAUDE_DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
+const COPILOT_DRIVER_KIND = ProviderDriverKind.make("copilot");
 
 export const DEFAULT_MODEL = "gpt-6-astra";
 
@@ -193,4 +194,5 @@ export const MODEL_SLUG_ALIASES_BY_PROVIDER: Partial<
 export const PROVIDER_DISPLAY_NAMES: Partial<Record<ProviderDriverKind, string>> = {
   [CODEX_DRIVER_KIND]: "Codex",
   [CLAUDE_DRIVER_KIND]: "Claude",
+  [COPILOT_DRIVER_KIND]: "GitHub Copilot",
 };

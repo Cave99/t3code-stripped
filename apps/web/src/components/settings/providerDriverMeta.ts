@@ -1,4 +1,9 @@
-import { ClaudeSettings, CodexSettings, ProviderDriverKind } from "@t3tools/contracts";
+import {
+  ClaudeSettings,
+  CodexSettings,
+  CopilotSettings,
+  ProviderDriverKind,
+} from "@t3tools/contracts";
 import type * as Schema from "effect/Schema";
 
 type ProviderSettingsSchema = {
@@ -46,6 +51,11 @@ const PROVIDER_CLIENT_DEFINITIONS: readonly ProviderClientDefinition[] = [
     value: ProviderDriverKind.make("claudeAgent"),
     label: "Claude",
     settingsSchema: ClaudeSettings,
+  },
+  {
+    value: ProviderDriverKind.make("copilot"),
+    label: "GitHub Copilot",
+    settingsSchema: CopilotSettings,
   },
 ];
 

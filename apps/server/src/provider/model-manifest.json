@@ -58,6 +58,11 @@
           "status": "unsupported"
         }
       ]
+    },
+    {
+      "driver": "copilot",
+      "t3CodeRange": ">=0.0.42",
+      "ranges": []
     }
   ],
   "currentModels": {
