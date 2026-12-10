@@ -124,7 +124,15 @@ import {
   type GitHubReviewThreadPage,
   type GitHubViewerAccess,
 } from "./gitHubPullRequestJson.ts";
-import type { ProviderChangeRequestSummary, ProviderListCursor } from "./PullRequestProvider.ts";
+import {
+  gitHubActionsJobId,
+  tailLogLines,
+  type ProviderChangeRequestSummary,
+  type ProviderCheckLog,
+  type ProviderCheckReference,
+  type ProviderCheckRerun,
+  type ProviderListCursor,
+} from "./PullRequestProvider.ts";
 
 /**
  * Names the read that produced unusable output, so a failure reports the call it came from
@@ -771,10 +779,28 @@ export class GitHubPullRequestCli extends Context.Service<
       readonly action: PullRequestAction;
       readonly stackNumber?: number;
       readonly expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
+      readonly expectedHeadSha?: string;
       readonly removeAgentCreditsOnMerge?: boolean;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly updateMethod?: PullRequestUpdateMethod;
     }) => Effect.Effect<void, GitHubPullRequestCliError>;
+
+    /** Tails of the named Actions jobs' logs; a check with no log gets a `detail` saying why. */
+    readonly readCheckLogs: (input: {
+      readonly cwd: string;
+      readonly repository: string;
+      readonly host: string;
+      readonly checks: ReadonlyArray<ProviderCheckReference>;
+      readonly tailLines: number;
+    }) => Effect.Effect<ReadonlyArray<ProviderCheckLog>, GitHubPullRequestCliError>;
+
+    /** Re-runs the named Actions jobs; a check GitHub cannot re-run gets a `detail`. */
+    readonly rerunChecks: (input: {
+      readonly cwd: string;
+      readonly repository: string;
+      readonly host: string;
+      readonly checks: ReadonlyArray<ProviderCheckReference>;
+    }) => Effect.Effect<ReadonlyArray<ProviderCheckRerun>, GitHubPullRequestCliError>;
 
     readonly commentOnPullRequest: (input: {
       readonly cwd: string;
@@ -792,6 +818,7 @@ export class GitHubPullRequestCli extends Context.Service<
       readonly verdict: PullRequestReviewVerdict;
       readonly body: string;
       readonly comments: ReadonlyArray<PullRequestReviewCommentDraft>;
+      readonly expectedHeadSha?: string;
     }) => Effect.Effect<void, GitHubPullRequestCliError>;
 
     readonly replyToReviewThread: (input: {
@@ -1154,6 +1181,68 @@ function actionArgs(
 }
 
 /** @public Service construction is part of the canonical Effect module API. */
+const CHECK_LOG_MAX_BYTES = 16 * 1024 * 1024;
+const CHECK_LOG_TIMEOUT_MS = 60_000;
+const NO_JOB_LOG = "This check is not a GitHub Actions job, so GitHub holds no log for it.";
+const NOT_A_JOB = "This check is not a GitHub Actions job, so GitHub cannot re-run it.";
+const ONE_JOB_AT_A_TIME =
+  "GitHub re-runs one job of a run at a time. Re-run this one after the other finishes.";
+const FAILED_JOB_CONCLUSIONS = new Set(["failure", "cancelled", "timed_out", "startup_failure"]);
+const decodeActionsJob = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Struct({ run_id: Schema.Number })),
+);
+const decodeRunJobs = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      total_count: Schema.Number,
+      jobs: Schema.Array(
+        Schema.Struct({ id: Schema.Number, conclusion: Schema.NullOr(Schema.String) }),
+      ),
+    }),
+  ),
+);
+const decodeCheckRun = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      conclusion: Schema.optional(Schema.NullOr(Schema.String)),
+      output: Schema.optional(
+        Schema.Struct({
+          title: Schema.optional(Schema.NullOr(Schema.String)),
+          summary: Schema.optional(Schema.NullOr(Schema.String)),
+        }),
+      ),
+    }),
+  ),
+);
+const decodeCheckRunAnnotations = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Array(
+      Schema.Struct({
+        annotation_level: Schema.optional(Schema.NullOr(Schema.String)),
+        message: Schema.String,
+      }),
+    ),
+  ),
+);
+
+/** A failure that belongs to one check; sign-in, rate-limit, and missing-CLI failures fail the call. */
+const isPerCheckFailure = (
+  error: GitHubCli.GitHubCliError | Schema.SchemaError,
+): error is
+  | GitHubCli.GitHubPullRequestNotFoundError
+  | GitHubCli.GitHubCliCommandError
+  | Schema.SchemaError =>
+  error._tag === "GitHubPullRequestNotFoundError" ||
+  error._tag === "GitHubCliCommandError" ||
+  error._tag === "SchemaError";
+
+interface LocatedCheckJob {
+  readonly check: ProviderCheckReference;
+  readonly jobId: string | null;
+  readonly runId: number | null;
+  readonly detail: string | null;
+}
+
 export const make = Effect.gen(function* () {
   const github = yield* GitHubCli.GitHubCli;
   const graphQlBudget = yield* GitHubGraphQlBudget.GitHubGraphQlBudget;
@@ -2031,6 +2120,184 @@ export const make = Effect.gen(function* () {
   const getPullRequestWatchFingerprint: GitHubPullRequestCli["Service"]["getPullRequestWatchFingerprint"] =
     (input) => Effect.request(new PullRequestWatchFingerprintRead(input), watchFingerprintResolver);
 
+  const restGet = (input: {
+    readonly cwd: string;
+    readonly host: string;
+    readonly path: string;
+    readonly maxOutputBytes?: number;
+    readonly timeoutMs?: number;
+  }) =>
+    github.execute({
+      cwd: input.cwd,
+      args: ["api", "--hostname", input.host, input.path],
+      ...(input.maxOutputBytes === undefined ? {} : { maxOutputBytes: input.maxOutputBytes }),
+      ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+    });
+
+  const readCheckLogs: GitHubPullRequestCli["Service"]["readCheckLogs"] = Effect.fn(
+    "GitHubPullRequestCli.readCheckLogs",
+  )(function* (input) {
+    const { owner, name } = parseRepositorySelector(input.repository);
+    const root = `repos/${owner}/${name}`;
+    // A job that never started (billing block, skipped) or whose log expired has no log; its
+    // check run (an Actions job id is its check run id) says why.
+    const missingLog = (check: ProviderCheckReference, jobId: string, fallback: string) =>
+      Effect.all(
+        [
+          restGet({ ...input, path: `${root}/check-runs/${jobId}` }).pipe(
+            Effect.flatMap((result) => decodeCheckRun(result.stdout)),
+          ),
+          restGet({ ...input, path: `${root}/check-runs/${jobId}/annotations?per_page=50` }).pipe(
+            Effect.flatMap((result) => decodeCheckRunAnnotations(result.stdout)),
+          ),
+        ],
+        { concurrency: 2 },
+      ).pipe(
+        Effect.map(([run, annotations]) =>
+          [
+            `GitHub returned no log for this job${run.conclusion ? `; it concluded ${run.conclusion}` : ""}.`,
+            run.output?.title,
+            run.output?.summary,
+            ...annotations.map(
+              (annotation) =>
+                `${annotation.annotation_level ? `${annotation.annotation_level}: ` : ""}${annotation.message}`,
+            ),
+          ]
+            .filter((line) => typeof line === "string" && line.trim() !== "")
+            .join("\n"),
+        ),
+        Effect.catchIf(isPerCheckFailure, () => Effect.succeed(fallback)),
+        Effect.map((detail) => ({ ...check, log: null, truncated: false, detail })),
+      );
+    return yield* Effect.forEach(
+      input.checks,
+      (check): Effect.Effect<ProviderCheckLog, GitHubPullRequestCliError> => {
+        const jobId = gitHubActionsJobId(check.url);
+        if (jobId === null) {
+          return Effect.succeed({ ...check, log: null, truncated: false, detail: NO_JOB_LOG });
+        }
+        // `gh` follows the redirect to log storage and drops the credential when it leaves GitHub.
+        return restGet({
+          ...input,
+          path: `${root}/actions/jobs/${jobId}/logs`,
+          maxOutputBytes: CHECK_LOG_MAX_BYTES,
+          timeoutMs: CHECK_LOG_TIMEOUT_MS,
+        }).pipe(
+          Effect.map((result) => {
+            const tail = tailLogLines(result.stdout, input.tailLines);
+            return {
+              ...check,
+              log: tail.log,
+              truncated: tail.truncated || result.stdoutTruncated,
+              detail: result.stdoutTruncated
+                ? "The log is too large; this is from its start."
+                : null,
+            };
+          }),
+          Effect.catchIf(isPerCheckFailure, (error) =>
+            missingLog(
+              check,
+              jobId,
+              error._tag === "GitHubPullRequestNotFoundError"
+                ? "GitHub holds no log for this job. It may not have started, or its log expired."
+                : "GitHub could not return this job's log.",
+            ),
+          ),
+        );
+      },
+      { concurrency: 4 },
+    );
+  });
+
+  const rerunChecks: GitHubPullRequestCli["Service"]["rerunChecks"] = Effect.fn(
+    "GitHubPullRequestCli.rerunChecks",
+  )(function* (input) {
+    const { owner, name } = parseRepositorySelector(input.repository);
+    const root = `repos/${owner}/${name}/actions`;
+    const failureDetail = (error: { readonly _tag: string }) =>
+      error._tag === "GitHubPullRequestNotFoundError"
+        ? "GitHub could not find this job."
+        : "GitHub refused to re-run this job.";
+    const located = yield* Effect.forEach(
+      input.checks,
+      (check): Effect.Effect<LocatedCheckJob, GitHubPullRequestCliError> => {
+        const jobId = gitHubActionsJobId(check.url);
+        if (jobId === null) {
+          return Effect.succeed({ check, jobId, runId: null, detail: NOT_A_JOB });
+        }
+        return restGet({ ...input, path: `${root}/jobs/${jobId}` }).pipe(
+          Effect.flatMap((result) => decodeActionsJob(result.stdout)),
+          Effect.map((job): LocatedCheckJob => ({ check, jobId, runId: job.run_id, detail: null })),
+          Effect.catchIf(isPerCheckFailure, (error) =>
+            Effect.succeed({
+              check,
+              jobId,
+              runId: null,
+              detail: error._tag === "SchemaError" ? NOT_A_JOB : failureDetail(error),
+            }),
+          ),
+        );
+      },
+      { concurrency: 4 },
+    );
+    // GitHub refuses a second job re-run while the run re-runs, so a run's jobs go together.
+    const byRun = new Map<number, Array<LocatedCheckJob>>();
+    for (const entry of located) {
+      if (entry.runId === null) continue;
+      byRun.set(entry.runId, [...(byRun.get(entry.runId) ?? []), entry]);
+    }
+    const post = (path: string) =>
+      github
+        .execute({
+          cwd: input.cwd,
+          args: ["api", "--method", "POST", "--hostname", input.host, path, "--silent"],
+        })
+        .pipe(
+          Effect.as<string | null>(null),
+          Effect.catchIf(isPerCheckFailure, (error) => Effect.succeed(failureDetail(error))),
+        );
+    const failedJobsOf = (runId: number) =>
+      restGet({ ...input, path: `${root}/runs/${runId}/jobs?filter=latest&per_page=100` }).pipe(
+        Effect.flatMap((result) => decodeRunJobs(result.stdout)),
+        // Jobs past the first page are unseen, so such a run counts as unknown.
+        Effect.map(({ total_count, jobs }) =>
+          total_count > jobs.length
+            ? new Set<string>()
+            : new Set(
+                jobs
+                  .filter((job) => FAILED_JOB_CONCLUSIONS.has(job.conclusion ?? ""))
+                  .map((job) => String(job.id)),
+              ),
+        ),
+        Effect.catchIf(isPerCheckFailure, () => Effect.succeed(new Set<string>())),
+      );
+    const outcomes = new Map<string | null, string | null>();
+    yield* Effect.forEach(
+      byRun,
+      ([runId, jobs]) =>
+        Effect.gen(function* () {
+          const [first, ...rest] = jobs;
+          if (first === undefined) return;
+          if (rest.length > 0) {
+            // Re-running a run's failed jobs fits only when they are exactly the selection.
+            const failed = yield* failedJobsOf(runId);
+            if (failed.size === jobs.length && jobs.every((job) => failed.has(job.jobId ?? ""))) {
+              const detail = yield* post(`${root}/runs/${runId}/rerun-failed-jobs`);
+              for (const job of jobs) outcomes.set(job.jobId, detail);
+              return;
+            }
+          }
+          outcomes.set(first.jobId, yield* post(`${root}/jobs/${first.jobId}/rerun`));
+          for (const job of rest) outcomes.set(job.jobId, ONE_JOB_AT_A_TIME);
+        }),
+      { concurrency: 2, discard: true },
+    );
+    return located.map(({ check, jobId, runId, detail }) => {
+      const outcome = runId === null ? detail : (outcomes.get(jobId) ?? null);
+      return { name: check.name, rerun: runId !== null && outcome === null, detail: outcome };
+    });
+  });
+
   return GitHubPullRequestCli.of({
     withVerifiedCredential,
     revalidateChecks,
@@ -2842,13 +3109,19 @@ export const make = Effect.gen(function* () {
             String(input.number),
             ...repositoryArgs(input),
             ...flags,
-            ...(expectedHead === undefined ? [] : ["--match-head-commit", expectedHead]),
+            // The caller's pin wins: it already confirmed the head is the commit it read.
+            ...((input.expectedHeadSha ?? expectedHead) === undefined
+              ? []
+              : ["--match-head-commit", input.expectedHeadSha ?? expectedHead!]),
             ...(body === undefined ? [] : ["--body-file", "-"]),
           ],
           ...(body === undefined ? {} : { stdin: body }),
         });
       });
     },
+
+    readCheckLogs,
+    rerunChecks,
 
     commentOnPullRequest: (input) =>
       github
@@ -2890,6 +3163,7 @@ export const make = Effect.gen(function* () {
             verdict: input.verdict,
             body: input.body,
             comments: input.comments,
+            commitId: input.expectedHeadSha,
           }),
         })
         .pipe(Effect.asVoid);

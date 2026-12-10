@@ -16,6 +16,7 @@ const MAX_PARSED_BYTES = 16_384;
 const MAX_METADATA_BYTES = 8_192;
 const MAX_ID_LENGTH = 256;
 const MAX_THREADS = 100;
+const MAX_PULL_REQUEST_ITEMS = 100;
 const MAX_CONTENT_BLOCKS = 32;
 const MAX_ENVELOPE_DEPTH = 4;
 const MAX_ENVELOPE_NODES = 128;
@@ -43,6 +44,27 @@ interface CompactToolOutput {
   [MCP_APP_OUTPUT_KEY]?: McpAppReference;
   thread?: { threadId: string };
   threads?: Array<{ threadId?: string; status?: "rolled_back" }>;
+  /** pull_request_create: false when it found the branch's open PR instead of opening one. */
+  created?: boolean;
+  /** pull_request_merge: open while auto-merge or a merge queue waits. */
+  state?: "open" | "closed" | "merged";
+  /** ci_rerun: which checks the host restarted. */
+  checks?: Array<{ rerun: boolean }>;
+}
+
+// All or nothing: a partial list would make the summary report wrong counts.
+function readEntries<T>(
+  value: unknown,
+  read: (entry: { readonly [key: string]: unknown }) => T | undefined,
+): T[] | undefined {
+  if (!Array.isArray(value) || value.length > MAX_PULL_REQUEST_ITEMS) return undefined;
+  const entries: T[] = [];
+  for (const entry of value) {
+    const compact = Predicate.isObject(entry) ? read(entry) : undefined;
+    if (compact === undefined) return undefined;
+    entries.push(compact);
+  }
+  return entries;
 }
 
 function readResult(value: unknown, budget: ResultReadBudget, depth = 0): ResultEnvelope {
@@ -133,6 +155,14 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
       ? boundedId(data.thread.threadId)
       : undefined;
     if (nestedThreadId !== undefined) output.thread = { threadId: nestedThreadId };
+    if (typeof data.created === "boolean") output.created = data.created;
+    if (data.state === "open" || data.state === "closed" || data.state === "merged") {
+      output.state = data.state;
+    }
+    const checks = readEntries(data.checks, (entry) =>
+      typeof entry.rerun === "boolean" ? { rerun: entry.rerun } : undefined,
+    );
+    if (checks !== undefined) output.checks = checks;
 
     if (Array.isArray(data.threads)) {
       let complete = data.threads.length <= MAX_THREADS;
@@ -169,6 +199,7 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
     delete output.threads;
     delete output.threadId;
     delete output.status;
+    delete output.checks;
   }
   // An app's declared origins are the only unbounded-ish part of its
   // reference; hosting works without them (the stored document carries its

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { ThreadId, TurnItemId, type OrchestrationV2TurnItem } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
+import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 
 import {
   commandDetailRepeatsCommand,
@@ -295,6 +296,28 @@ describe("resolveWorkEntryToolPresentation", () => {
         /^(?:Tried to |Requested thread creation)/,
       );
     }
+  });
+
+  it("names the reported outcome when it contradicts the row's verb", () => {
+    const row = (tool: string, output: unknown) =>
+      resolveWorkEntryToolPresentation({
+        label: `t3-code.${tool}`,
+        toolLifecycleStatus: "completed",
+        toolData: { server: "t3-code", tool, output: compactDynamicToolOutput(output) },
+      })?.displayName;
+    expect(row("pull_request_create", { number: 470, created: false })).toBe(
+      "Found 1 open pull request",
+    );
+    expect(row("pull_request_create", { number: 470, created: true })).toBe(
+      "Opened a pull request",
+    );
+    expect(row("ci_rerun", { number: 883, checks: [] })).toBe("Found no failed checks to re-run");
+    expect(row("ci_rerun", { number: 883, checks: [{ name: "ci", rerun: true }] })).toBe(
+      "Re-ran CI",
+    );
+    expect(row("pull_request_merge", { number: 1, state: "open" })).toBe(
+      "Queued 1 pull request to merge",
+    );
   });
 
   it.each([

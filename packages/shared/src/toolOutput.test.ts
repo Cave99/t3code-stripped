@@ -33,6 +33,25 @@ describe("compactDynamicToolOutput", () => {
     expect(output.thread.messages).toEqual(["Private message"]);
   });
 
+  it("keeps the pull request outcome fields that tool summaries read", () => {
+    expect(
+      compactDynamicToolOutput({ number: 1, url: "https://x", created: false, title: "t" }),
+    ).toEqual({ created: false });
+    expect(compactDynamicToolOutput({ number: 1, state: "open", note: "queued" })).toEqual({
+      state: "open",
+    });
+    expect(
+      compactDynamicToolOutput({
+        checks: [
+          { name: "a", rerun: true, detail: null },
+          { name: "b", rerun: false, detail: "Not a job." },
+        ],
+      }),
+    ).toEqual({ checks: [{ rerun: true }, { rerun: false }] });
+    // A list it cannot read whole is left out rather than miscounted.
+    expect(compactDynamicToolOutput({ checks: [{ rerun: true }, { name: "b" }] })).toBeUndefined();
+  });
+
   it("keeps explicit envelope failure while dropping error text and arbitrary output", () => {
     for (const failure of [
       { isError: true },

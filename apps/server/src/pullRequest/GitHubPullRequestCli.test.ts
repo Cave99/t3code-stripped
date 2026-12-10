@@ -4546,3 +4546,107 @@ layer("GitHubPullRequestCli.layer", (it) => {
     }),
   );
 });
+
+/** Answers `gh api` by the path asked for; anything unlisted is a 404. */
+function routeApi(routes: Readonly<Record<string, string>>) {
+  mockedExecute.mockImplementation((input) => {
+    const path = input.args.find((arg) => arg.startsWith("repos/"));
+    const body = path === undefined ? undefined : routes[path];
+    return body === undefined
+      ? Effect.fail(
+          new GitHubCli.GitHubPullRequestNotFoundError({
+            command: "gh",
+            cwd: "/w",
+            cause: new Error(`HTTP 404: Not Found (${path})`),
+          }),
+        )
+      : Effect.succeed(output(body));
+  });
+}
+
+const jobCheck = (name: string, jobId: number) => ({
+  name,
+  url: `https://github.com/acme/web/actions/runs/9/job/${jobId}`,
+});
+
+layer("GitHubPullRequestCli checks", (it) => {
+  it.effect("tails a job's log and says why a check has none", () =>
+    Effect.gen(function* () {
+      routeApi({
+        "repos/acme/web/actions/jobs/1/logs": "one\ntwo\nthree\n",
+        "repos/acme/web/check-runs/2": encodeJson({
+          conclusion: "failure",
+          output: { title: "Billing", summary: null },
+        }),
+        "repos/acme/web/check-runs/2/annotations?per_page=50": encodeJson([
+          { annotation_level: "failure", message: "The job was not started." },
+        ]),
+      });
+      const cli = yield* GitHubPullRequestCli.GitHubPullRequestCli;
+      const logs = yield* cli.readCheckLogs({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        checks: [jobCheck("test", 1), jobCheck("build", 2), { name: "vercel", url: null }],
+        tailLines: 2,
+      });
+
+      expect(logs[0]).toMatchObject({ name: "test", log: "two\nthree", truncated: true });
+      expect(logs[1]?.log).toBeNull();
+      expect(logs[1]?.detail).toContain("it concluded failure");
+      expect(logs[1]?.detail).toContain("failure: The job was not started.");
+      expect(logs[2]?.detail).toContain("not a GitHub Actions job");
+    }),
+  );
+
+  it.effect("re-runs a run's failed jobs together, or one job at a time", () =>
+    Effect.gen(function* () {
+      const failedJobs = (ids: ReadonlyArray<number>) =>
+        encodeJson({
+          total_count: 3,
+          jobs: [1, 2, 3].map((id) => ({
+            id,
+            conclusion: ids.includes(id) ? "failure" : "success",
+          })),
+        });
+      const routes: Record<string, string> = {
+        "repos/acme/web/actions/jobs/1": encodeJson({ run_id: 9 }),
+        "repos/acme/web/actions/jobs/2": encodeJson({ run_id: 9 }),
+        "repos/acme/web/actions/runs/9/jobs?filter=latest&per_page=100": failedJobs([1, 2]),
+        "repos/acme/web/actions/runs/9/rerun-failed-jobs": "",
+        "repos/acme/web/actions/jobs/1/rerun": "",
+      };
+      routeApi(routes);
+      const cli = yield* GitHubPullRequestCli.GitHubPullRequestCli;
+      const input = { cwd: "/w", repository: "acme/web", host: "github.com" };
+
+      const together = yield* cli.rerunChecks({
+        ...input,
+        checks: [jobCheck("a", 1), jobCheck("b", 2), { name: "vercel", url: null }],
+      });
+      expect(together).toEqual([
+        { name: "a", rerun: true, detail: null },
+        { name: "b", rerun: true, detail: null },
+        { name: "vercel", rerun: false, detail: expect.stringContaining("cannot re-run") },
+      ]);
+      const posted = () =>
+        mockedExecute.mock.calls
+          .filter(([call]) => call.args.includes("POST"))
+          .map(([call]) => call.args.find((arg) => arg.startsWith("repos/")));
+      expect(posted()).toEqual(["repos/acme/web/actions/runs/9/rerun-failed-jobs"]);
+
+      // Job 3 also failed, so re-running the run's failed jobs would restart more than asked.
+      routes["repos/acme/web/actions/runs/9/jobs?filter=latest&per_page=100"] = failedJobs([
+        1, 2, 3,
+      ]);
+      mockedExecute.mockClear();
+      const apart = yield* cli.rerunChecks({
+        ...input,
+        checks: [jobCheck("a", 1), jobCheck("b", 2)],
+      });
+      expect(apart[0]).toEqual({ name: "a", rerun: true, detail: null });
+      expect(apart[1]).toMatchObject({ name: "b", rerun: false });
+      expect(posted()).toEqual(["repos/acme/web/actions/jobs/1/rerun"]);
+    }),
+  );
+});
