@@ -3,7 +3,6 @@ import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { useSyncExternalStore } from "react";
 
 import type { Thread } from "../../types";
-import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
@@ -47,11 +46,33 @@ export function offeredPromptSuggestion<Suggestion extends { readonly runId: Run
 }
 
 /**
- * The suggestion to insert when Tab or the hint accepts it. The hint unmounts a render after
+ * The suggestion to insert when Tab, ArrowRight, or the hint accepts it. The hint unmounts a render after
  * typing starts, so a late accept must not prepend the suggestion to a draft that has text.
  */
 export function promptSuggestionToAccept(suggestion: string | null, draft: string): string | null {
   return draft.length === 0 ? suggestion : null;
+}
+
+/**
+ * Whether this key accepts an offered suggestion: plain Tab or ArrowRight. Modified keys and IME
+ * composition stay with the editor, so selection and caret movement keep working.
+ */
+export function acceptsPromptSuggestionKey(
+  key: string,
+  event: Pick<
+    KeyboardEvent,
+    "shiftKey" | "altKey" | "metaKey" | "ctrlKey" | "isComposing" | "keyCode"
+  >,
+): boolean {
+  return (
+    (key === "Tab" || key === "ArrowRight") &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.isComposing &&
+    event.keyCode !== 229
+  );
 }
 
 /**
@@ -65,11 +86,9 @@ export function usePromptSuggestion(
 ): { readonly suggestion: string | null; readonly dismiss: () => void } {
   // Older servers decode the missing setting as false, so true also proves the method exists.
   const enabled = useServerConfigs().get(environmentId)?.settings.promptSuggestionsEnabled === true;
-  // Suggestions target keyboard and mouse setups, so skip devices with no mouse or trackpad at all.
-  const hasFinePointer = useMediaQuery("(any-pointer: fine)");
   const { data } = useEnvironmentQuery(
     // A local draft has no run, and so no suggestion, until its first send.
-    enabled && hasFinePointer && thread?.latestRun
+    enabled && thread?.latestRun
       ? orchestrationEnvironment.v2.promptSuggestion({
           environmentId,
           input: { threadId: thread.id },

@@ -8,7 +8,11 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { offeredPromptSuggestion, promptSuggestionToAccept } from "./usePromptSuggestion";
+import {
+  acceptsPromptSuggestionKey,
+  offeredPromptSuggestion,
+  promptSuggestionToAccept,
+} from "./usePromptSuggestion";
 
 const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
 const run = (
@@ -90,5 +94,30 @@ describe("promptSuggestionToAccept", () => {
     expect(promptSuggestionToAccept("run the tests", "")).toBe("run the tests");
     expect(promptSuggestionToAccept("run the tests", "x")).toBeNull();
     expect(promptSuggestionToAccept(null, "")).toBeNull();
+  });
+});
+
+describe("acceptsPromptSuggestionKey", () => {
+  const plain = {
+    shiftKey: false,
+    altKey: false,
+    metaKey: false,
+    ctrlKey: false,
+    isComposing: false,
+    keyCode: 0,
+  };
+
+  it.each(["Tab", "ArrowRight"])("accepts with plain %s", (key) => {
+    expect(acceptsPromptSuggestionKey(key, plain)).toBe(true);
+  });
+
+  it("leaves other keys, modified arrows, and composition to the editor", () => {
+    expect(acceptsPromptSuggestionKey("ArrowLeft", plain)).toBe(false);
+    expect(acceptsPromptSuggestionKey("Enter", plain)).toBe(false);
+    for (const modifier of ["shiftKey", "altKey", "metaKey", "ctrlKey", "isComposing"]) {
+      expect(acceptsPromptSuggestionKey("ArrowRight", { ...plain, [modifier]: true })).toBe(false);
+      expect(acceptsPromptSuggestionKey("Tab", { ...plain, [modifier]: true })).toBe(false);
+    }
+    expect(acceptsPromptSuggestionKey("ArrowRight", { ...plain, keyCode: 229 })).toBe(false);
   });
 });
