@@ -49,12 +49,6 @@ export const COPILOT_ACP_ARGS: ReadonlyArray<string> = ["--acp"];
 
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 
-/** Cancelling a Copilot prompt also kills the background agents it started. */
-const CopilotProviderCapabilitiesV2 = {
-  ...AcpProviderCapabilitiesV2,
-  turns: { ...AcpProviderCapabilitiesV2.turns, supportsSteeringByInterruptRestart: false },
-};
-
 function copilotPromptFailure(cause: unknown) {
   return makeProviderFailure({
     cause,
@@ -117,7 +111,10 @@ export function makeCopilotAdapterV2(options: CopilotAdapterV2Options) {
   const routing = makeCopilotSubagentRouting();
   const flavor: AcpAdapterV2Flavor = {
     driver: COPILOT_PROVIDER,
-    capabilities: CopilotProviderCapabilitiesV2,
+    // Copilot steers by interrupt-restart (session/cancel, then a new prompt in the same
+    // session). Cancelling also stops the background agents the prompt started, so a
+    // steer queues while one is live; see orchestrationV2CanSteerTurn.
+    capabilities: AcpProviderCapabilitiesV2,
     promptFailure: copilotPromptFailure,
     clientCapabilitiesMeta: copilotClientCapabilitiesMeta,
     registerExtensions: routing.registerExtensions,

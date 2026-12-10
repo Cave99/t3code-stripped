@@ -19,6 +19,7 @@ const capabilities = (input?: {
   ({
     turns: {
       supportsQueuedMessages: input?.queued ?? false,
+      supportsInterrupt: true,
       supportsActiveSteering: input?.steer ?? false,
       supportsSteeringByInterruptRestart: input?.restartSteer ?? false,
     },
@@ -116,6 +117,7 @@ describe("thread workflows", () => {
           providerSessionId: "provider-session",
         },
       ],
+      subagents: [],
       providerSessions: [
         {
           id: "provider-session",

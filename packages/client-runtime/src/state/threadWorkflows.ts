@@ -1,8 +1,9 @@
-import type {
-  ChatAttachment,
-  OrchestrationV2ProjectedTurnItem,
-  OrchestrationV2ProviderCapabilities,
-  OrchestrationV2ThreadProjection,
+import {
+  type ChatAttachment,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2ProviderCapabilities,
+  type OrchestrationV2ThreadProjection,
+  orchestrationV2CanSteerTurn,
 } from "@t3tools/contracts";
 import { copySorted } from "@t3tools/shared/Array";
 
@@ -107,6 +108,22 @@ export function threadSupportsProviderHandoff(projection: Projection | null | un
   );
 }
 
+/**
+ * Whether a follow-up can steer the thread's running turn now, or would only queue
+ * behind it. A steer sent before the session attaches can wait for its provider turn.
+ */
+export function threadCanSteer(projection: Projection | null | undefined): boolean {
+  if (projection == null) return true;
+  const session = resolveThreadProviderSession(projection);
+  if (session === null) return true;
+  return orchestrationV2CanSteerTurn({
+    turns: session.capabilities.turns,
+    providerInstanceId:
+      resolveActiveThreadRun(projection)?.providerInstanceId ?? session.providerInstanceId,
+    subagents: projection.subagents,
+  });
+}
+
 /** Automatic completion/notification runs are not messages in the user's queue. */
 export function getUserQueuedThreadRuns(
   projection: Pick<Projection, "runs" | "messages">,
@@ -156,9 +173,7 @@ export function deriveThreadQueueWorkflowState(projection: Projection): ThreadQu
     isHeld: projection.runs.some((run) => run.status === "queued" && run.queueHeld === true),
     canReorder: capabilities?.supportsQueuedMessages === true,
     canPromoteToSteer:
-      hasSteerableProviderTurn &&
-      (capabilities?.supportsActiveSteering === true ||
-        capabilities?.supportsSteeringByInterruptRestart === true),
+      hasSteerableProviderTurn && capabilities !== undefined && threadCanSteer(projection),
   };
 }
 

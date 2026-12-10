@@ -1392,6 +1392,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   isRunning: boolean;
   canInterrupt: boolean;
   followUpBehavior: "queue" | "steer";
+  canSteer: boolean;
   alternateShortcutLabel: string | null;
   showPlanFollowUpPrompt: boolean;
   promptHasText: boolean;
@@ -1434,6 +1435,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
         isRunning={props.isRunning}
         canInterrupt={props.canInterrupt}
         followUpBehavior={props.followUpBehavior}
+        canSteer={props.canSteer}
         alternateShortcutLabel={props.alternateShortcutLabel}
         showPlanFollowUpPrompt={props.showPlanFollowUpPrompt}
         promptHasText={props.promptHasText}
@@ -1568,6 +1570,8 @@ export interface ChatComposerProps {
   phase: SessionPhase;
   /** Stop is offered: a run is preparing, starting, or running. */
   canInterrupt: boolean;
+  /** False while the running turn cannot take a steer, so sends queue behind it. */
+  canSteer: boolean;
   isConnecting: boolean;
   isSendBusy: boolean;
   canResume: boolean;
@@ -1752,6 +1756,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     projectSelectionRequired,
     phase,
     canInterrupt,
+    canSteer,
     isConnecting,
     isSendBusy,
     canResume,
@@ -4206,6 +4211,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 running: phase === "running",
                 alternateModifier: false,
                 activeTurnDefault: followUpBehavior,
+                canSteer,
               }),
             submissionIntent,
           );
@@ -4227,6 +4233,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       noProviderAvailable,
       onSend,
       followUpBehavior,
+      canSteer,
       phase,
       promptRef,
       shouldBlurMobileComposerOnSubmit,
@@ -4241,10 +4248,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           running: phase === "running",
           alternateModifier: event.metaKey || event.ctrlKey,
           activeTurnDefault: followUpBehavior,
+          canSteer,
         }),
       );
     },
-    [phase, followUpBehavior, submitComposer],
+    [phase, followUpBehavior, canSteer, submitComposer],
   );
   const submitCitationAndSend = useCallback(() => {
     submitComposer(
@@ -4253,9 +4261,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         running: phase === "running",
         alternateModifier: false,
         activeTurnDefault: followUpBehavior,
+        canSteer,
       }),
     );
-  }, [phase, followUpBehavior, submitComposer]);
+  }, [phase, followUpBehavior, canSteer, submitComposer]);
   const compactThreadContext = useCallback(() => {
     if (
       compactDisabled ||
@@ -4464,6 +4473,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           running: phase === "running",
           alternateModifier: submissionIntent === "alternate",
           activeTurnDefault: followUpBehavior,
+          canSteer,
         }),
         submissionIntent,
       );
@@ -7719,6 +7729,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     isRunning={phase === "running"}
                     canInterrupt={canInterrupt}
                     followUpBehavior={followUpBehavior}
+                    canSteer={canSteer}
                     alternateShortcutLabel={shortcutLabelForCommand(
                       keybindings,
                       "composer.sendAlternate",

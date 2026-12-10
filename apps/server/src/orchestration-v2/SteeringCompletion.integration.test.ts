@@ -417,18 +417,26 @@ const composerSelection = {
   options: [...runSelection.options, { id: "fastMode", value: false }],
 };
 
-const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function* (name: string) {
+const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function* (
+  name: string,
+  turns: {
+    readonly supportsActiveSteering?: boolean;
+    readonly supportsSteeringByInterruptRestart?: boolean;
+  } = {},
+) {
   const cwd = yield* checkpointWorkspace(name);
   const events = yield* Queue.unbounded<ProviderAdapterV2Event>();
   const started: ProviderAdapterV2TurnInput[] = [];
   const steered: string[] = [];
   const steeredSelections: Array<ModelSelection | undefined> = [];
+  const interrupted: ProviderTurnId[] = [];
   const capabilities = {
     ...CodexProviderCapabilitiesV2,
     turns: {
       ...CodexProviderCapabilitiesV2.turns,
       supportsActiveSteering: true,
       supportsSteeringByInterruptRestart: false,
+      ...turns,
     },
   };
   const adapter: ProviderAdapterV2Shape = {
@@ -503,7 +511,10 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
               steered.push(turn.message.text);
               steeredSelections.push(turn.modelSelection);
             }),
-          interruptTurn: () => Effect.void,
+          interruptTurn: ({ providerTurnId }) =>
+            Effect.sync(() => {
+              interrupted.push(providerTurnId);
+            }),
           respondToRuntimeRequest: () => Effect.void,
           readThreadSnapshot: () => Effect.die("unused"),
           rollbackThread: () => Effect.die("unused"),
@@ -559,8 +570,105 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
     yield* Fiber.join(running);
     return threadId;
   });
-  return { events, started, steered, steeredSelections, layer, startFirstTurn };
+  return { events, started, steered, steeredSelections, interrupted, layer, startFirstTurn };
 });
+
+// Copilot steers by interrupt-restart, but cancelling its prompt also stops the background
+// agents that prompt started, so a steer waits for the turn while one is live.
+it.effect("queues a steer instead of restarting a turn with a live background agent", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { started, steered, interrupted, layer, startFirstTurn } =
+        yield* nextTurnSelectionHarness("steering-background-agent", {
+          supportsActiveSteering: false,
+          supportsSteeringByInterruptRestart: true,
+        });
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const threadId = yield* startFirstTurn;
+        const first = started[0]!;
+        const now = yield* DateTime.now;
+        const taskId = NodeId.make("node:background-agent");
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("background-agent"),
+              type: "subagent.updated",
+              threadId,
+              runId: first.runId,
+              nodeId: taskId,
+              driver,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                id: taskId,
+                threadId,
+                runId: first.runId,
+                parentNodeId: first.rootNodeId,
+                origin: "provider_native",
+                createdBy: "agent",
+                driver,
+                providerInstanceId: instanceId,
+                providerThreadId: null,
+                childThreadId: null,
+                nativeTaskRef: null,
+                prompt: "Run the slow checks in the background.",
+                title: null,
+                model: null,
+                status: "running",
+                result: null,
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+
+        const messageId = MessageId.make("message:steer");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("steer"),
+          threadId,
+          messageId,
+          text: "follow up",
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "start_immediately" },
+          deliveryIntent: "steer",
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* worker.drain();
+
+        const held = yield* orchestrator.getThreadProjection(threadId);
+        const queued = held.runs.find((run) => run.userMessageId === messageId);
+        assert.equal(queued?.status, "queued");
+        assert.equal(held.runs.find((run) => run.id === first.runId)?.status, "running");
+
+        // Promoting the queued message would cancel the agent the same way.
+        const promoted = yield* orchestrator
+          .dispatch({
+            type: "queued-message.promote-to-steer",
+            commandId: CommandId.make("promote"),
+            threadId,
+            queuedRunId: queued!.id,
+            targetRunId: first.runId,
+          })
+          .pipe(Effect.exit);
+        yield* worker.drain();
+        assert.isTrue(promoted._tag === "Failure");
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(after.runs.find((run) => run.id === queued!.id)?.status, "queued");
+        assert.deepEqual(interrupted, []);
+        assert.deepEqual(steered, []);
+        assert.equal(started.length, 1);
+      }).pipe(Effect.provide(layer));
+    }),
+  ),
+);
 
 it.effect("steers a changed turn-scoped selection into a provider that cannot restart", () =>
   Effect.scoped(

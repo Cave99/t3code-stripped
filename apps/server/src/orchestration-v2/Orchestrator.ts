@@ -83,7 +83,7 @@ import {
   SHARED_WORKSPACE_RESTORE_MESSAGE,
 } from "./CheckpointRestoreSafety.ts";
 import { CheckpointServiceV2 } from "./CheckpointService.ts";
-import { CommandPolicyV2, resolveMessageDispatchIntent } from "./CommandPolicy.ts";
+import { CommandPolicyV2, resolveMessageDispatchIntent, runRefusesSteer } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2 } from "./CommandReceiptStore.ts";
 import { ContextHandoffServiceV2 } from "./ContextHandoffService.ts";
 import { notificationTurnItem } from "./Notification.ts";
@@ -7642,6 +7642,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           commandType: command.type,
           cause: "A message that starts a fresh session can't steer the current turn.",
+        });
+      }
+      const targetRun = projection.runs.find((candidate) => candidate.id === command.targetRunId);
+      if (targetRun !== undefined && runRefusesSteer(projection, targetRun)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            "The running turn can't take a steer now, so the message stays queued until it ends.",
         });
       }
 

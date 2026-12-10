@@ -5,6 +5,7 @@ import {
   OrchestrationV2ProviderCapabilities,
   type OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
+  orchestrationV2CanSteerTurn,
   ProviderInstanceId,
   ProviderTurnId,
   RunId,
@@ -124,19 +125,39 @@ export function resolveMessageDispatchIntent(
 ): MessageDispatchMode {
   const mode = resolveDeliveryIntent(projection, requestedMode, deliveryIntent);
   if (mode.type !== "steer_active") return mode;
-  // A provider that can neither steer nor restart its turn takes the message
-  // after the turn (cancelling a Copilot prompt kills its background agents).
   const target = projection.runs.find((run) => run.id === mode.targetRunId);
   const turns =
     target === undefined || !isActiveRun(target)
       ? undefined
       : providerTurnCapabilities(projection, target);
-  return turns !== undefined &&
-    !turns.supportsActiveSteering &&
-    !(turns.supportsInterrupt && turns.supportsSteeringByInterruptRestart) &&
-    turns.supportsQueuedMessages
+  return target !== undefined &&
+    turns?.supportsQueuedMessages === true &&
+    runRefusesSteer(projection, target)
     ? { type: "queue_after_active" }
     : mode;
+}
+
+/**
+ * Whether the run's provider cannot take a steer now, so it waits for the turn
+ * to end: it can neither steer nor restart, or a restart would stop its live
+ * background agents. Unknown capabilities (session not attached yet) do not refuse.
+ */
+export function runRefusesSteer(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "providerThreads" | "providerSessions" | "subagents"
+  >,
+  run: OrchestrationV2Run,
+): boolean {
+  const turns = providerTurnCapabilities(projection, run);
+  return (
+    turns !== undefined &&
+    !orchestrationV2CanSteerTurn({
+      turns,
+      providerInstanceId: run.providerInstanceId,
+      subagents: projection.subagents,
+    })
+  );
 }
 
 function isActiveRun(run: OrchestrationV2Run): boolean {
@@ -149,7 +170,7 @@ function isActiveRun(run: OrchestrationV2Run): boolean {
 }
 
 function providerTurnCapabilities(
-  projection: OrchestrationV2ThreadProjection,
+  projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "providerSessions">,
   run: OrchestrationV2Run,
 ) {
   const providerThread = projection.providerThreads.find(

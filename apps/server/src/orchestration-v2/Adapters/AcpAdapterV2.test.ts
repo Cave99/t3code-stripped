@@ -834,7 +834,7 @@ describe("AcpAdapterV2", () => {
           environment: { T3_ACP_EMIT_COPILOT_IDLE_THEN_HANG: "1" },
         }),
       });
-      assert.isFalse((yield* adapter.getCapabilities()).turns.supportsSteeringByInterruptRestart);
+      assert.isTrue((yield* adapter.getCapabilities()).turns.supportsSteeringByInterruptRestart);
       const threadId = ThreadId.make("copilot-idle-thread");
       const modelSelection = { instanceId, model: "default" } as const;
       const runtimePolicy = ProviderAdapterV2RuntimePolicy.make({

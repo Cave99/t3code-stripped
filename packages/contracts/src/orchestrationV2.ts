@@ -714,6 +714,32 @@ export function isOrchestrationV2WorkActive(
   return status === "pending" || status === "running" || status === "waiting";
 }
 
+/**
+ * Whether a message can steer a running turn of `providerInstanceId` now. Steering by
+ * interrupt-restart cancels the native prompt, which also stops the provider's own
+ * subagents still running in that session (Copilot background agents), so it waits
+ * for them; the server queues the message instead.
+ */
+export function orchestrationV2CanSteerTurn(input: {
+  readonly turns: OrchestrationV2TurnCapabilities;
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly subagents: ReadonlyArray<
+    Pick<OrchestrationV2Subagent, "origin" | "providerInstanceId" | "status">
+  >;
+}): boolean {
+  if (input.turns.supportsActiveSteering) return true;
+  return (
+    input.turns.supportsInterrupt &&
+    input.turns.supportsSteeringByInterruptRestart &&
+    !input.subagents.some(
+      (subagent) =>
+        subagent.origin === "provider_native" &&
+        subagent.providerInstanceId === input.providerInstanceId &&
+        isOrchestrationV2WorkActive(subagent.status),
+    )
+  );
+}
+
 export const OrchestrationV2CheckpointScope = Schema.Struct({
   id: CheckpointScopeId,
   threadId: ThreadId,

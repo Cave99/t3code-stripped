@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import {
   CommandId,
   type OrchestrationV2ProviderCapabilities,
+  type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   ProviderInstanceId,
   ProviderSessionId,
@@ -26,8 +27,11 @@ function capabilities(
   return override(baseCapabilities);
 }
 
+const providerInstanceId = ProviderInstanceId.make("command-policy-provider");
+
 function dispatchProjection(
   sessionCapabilities?: OrchestrationV2ProviderCapabilities,
+  subagents: ReadonlyArray<Partial<OrchestrationV2Subagent>> = [],
 ): OrchestrationV2ThreadProjection {
   const providerThreadId = ProviderThreadId.make("command-policy-provider-thread");
   const providerSessionId = ProviderSessionId.make("command-policy-provider-session");
@@ -35,13 +39,14 @@ function dispatchProjection(
     runs:
       sessionCapabilities === undefined
         ? []
-        : [{ id: activeRunId, status: "running", providerThreadId }],
+        : [{ id: activeRunId, status: "running", providerThreadId, providerInstanceId }],
     providerThreads:
       sessionCapabilities === undefined ? [] : [{ id: providerThreadId, providerSessionId }],
     providerSessions:
       sessionCapabilities === undefined
         ? []
         : [{ id: providerSessionId, capabilities: sessionCapabilities }],
+    subagents,
   } as unknown as OrchestrationV2ThreadProjection;
 }
 
@@ -185,6 +190,56 @@ it("queues a steer for a provider that cannot steer either way", () => {
       targetRunId: RunId.make("command-policy-missing-run"),
     }),
     { type: "steer_active", targetRunId: RunId.make("command-policy-missing-run") },
+  );
+});
+
+// A Copilot steer interrupts and restarts the prompt, but cancelling it also stops the
+// background agents it started, so the steer waits while one of them is live.
+it("queues an interrupt-restart steer while the provider's own subagents are live", () => {
+  const interruptRestart = capabilities((current) => ({
+    ...current,
+    turns: {
+      ...current.turns,
+      supportsActiveSteering: false,
+      supportsSteeringByInterruptRestart: true,
+      supportsQueuedMessages: true,
+    },
+  }));
+  const steer = (subagents: ReadonlyArray<Partial<OrchestrationV2Subagent>>) =>
+    CommandPolicy.resolveMessageDispatchIntent(
+      dispatchProjection(interruptRestart, subagents),
+      { type: "start_immediately" },
+      "steer",
+    );
+  const backgroundAgent = {
+    origin: "provider_native",
+    providerInstanceId,
+    status: "running",
+  } as const;
+
+  assert.deepEqual(steer([]), { type: "steer_active", targetRunId: activeRunId });
+  assert.deepEqual(steer([backgroundAgent]), { type: "queue_after_active" });
+  // Finished agents, app-owned delegations, and another provider's agents survive the cancel.
+  assert.deepEqual(steer([{ ...backgroundAgent, status: "completed" as const }]), {
+    type: "steer_active",
+    targetRunId: activeRunId,
+  });
+  assert.deepEqual(steer([{ ...backgroundAgent, origin: "app_owned" }]), {
+    type: "steer_active",
+    targetRunId: activeRunId,
+  });
+  assert.deepEqual(
+    steer([{ ...backgroundAgent, providerInstanceId: ProviderInstanceId.make("other") }]),
+    { type: "steer_active", targetRunId: activeRunId },
+  );
+  // Active steering never cancels the turn, so live subagents do not hold it back.
+  assert.deepEqual(
+    CommandPolicy.resolveMessageDispatchIntent(
+      dispatchProjection(baseCapabilities, [backgroundAgent]),
+      { type: "start_immediately" },
+      "steer",
+    ),
+    { type: "steer_active", targetRunId: activeRunId },
   );
 });
 
