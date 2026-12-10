@@ -1,6 +1,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
+import { repeatsAttachmentPrompt } from "./promptSuggestion.ts";
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivity";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/filePreview";
 import { normalizeClaudeTurnTokenUsage } from "../../provider/ClaudeTurnTokenUsage.ts";
@@ -5605,6 +5606,7 @@ export function makeClaudeAdapterV2(
               settled !== undefined &&
               !isClaudeProviderContinuationTurn(settled.input) &&
               text.length > 0 &&
+              !repeatsAttachmentPrompt(settled.input, text) &&
               (yield* Ref.get(activeTurn)) === null
             ) {
               yield* emitProviderEvent({

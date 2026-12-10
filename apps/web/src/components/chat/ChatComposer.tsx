@@ -246,7 +246,11 @@ import type {
   OrchestrationV2Run,
 } from "@t3tools/contracts";
 import { Kbd } from "../ui/kbd";
-import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
+import {
+  acceptsPromptSuggestionKey,
+  promptSuggestionToAccept,
+  usePromptSuggestion,
+} from "./usePromptSuggestion";
 import { resolveAssetUrl } from "~/assets/assetUrls";
 import { assetEnvironment } from "~/state/assets";
 import { readPreparedConnection } from "~/state/session";
@@ -1099,6 +1103,7 @@ import {
 } from "../../speech/useComposerDictation";
 import { dictationInsertion } from "../../speech/appleDictation";
 import {
+  ArrowRightIcon,
   BotIcon,
   CircleAlertIcon,
   MicIcon,
@@ -4445,17 +4450,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
     }
     const acceptedSuggestion = promptSuggestionToAccept(offeredPromptSuggestion, promptRef.current);
-    if (
-      key === "Tab" &&
-      acceptedSuggestion !== null &&
-      !menuIsActive &&
-      !event.shiftKey &&
-      !event.altKey &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.isComposing &&
-      event.keyCode !== 229
-    ) {
+    if (acceptedSuggestion !== null && !menuIsActive && acceptsPromptSuggestionKey(key, event)) {
       // The typing guard must see this draft, so an approval that lands next is not answered with it.
       return applyPromptReplacement(0, 0, acceptedSuggestion);
     }
@@ -6971,9 +6966,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       : activePendingProgress.customAnswer ||
                         "Type your own answer, or leave this blank to use the selected option"
                     : prompt.trim() ||
-                      (showProviderUnavailable
-                        ? "Enable a provider in Settings"
-                        : "Ask anything...")}
+                      (showProviderUnavailable ? (
+                        "Enable a provider in Settings"
+                      ) : prompt.length === 0 && offeredPromptSuggestion !== null ? (
+                        <span dir="auto" className="block truncate text-start">
+                          {offeredPromptSuggestion}
+                        </span>
+                      ) : (
+                        "Ask anything..."
+                      ))}
                 </button>
                 {collapsedComposerImagePreviews}
                 <button
@@ -7528,7 +7529,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           type="button"
                           tabIndex={-1}
                           aria-label="Use suggested prompt"
-                          className="pointer-events-auto ml-2 inline-flex cursor-pointer rounded align-[1px] [&:hover_kbd]:text-foreground"
+                          className="pointer-events-auto relative ms-2 inline-flex cursor-pointer rounded align-[1px] pointer-coarse:after:absolute pointer-coarse:after:left-1/2 pointer-coarse:after:top-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:-translate-y-1/2 [&:hover_kbd]:text-foreground"
                           onPointerDown={(event) => event.preventDefault()}
                           onClick={() => {
                             const accepted = promptSuggestionToAccept(
@@ -7538,7 +7539,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             if (accepted !== null) applyPromptReplacement(0, 0, accepted);
                           }}
                         >
-                          <Kbd variant="outline">⇥ Tab</Kbd>
+                          <span className="pointer-coarse:hidden">
+                            <Kbd dir="ltr" variant="outline">
+                              ⇥ Tab
+                            </Kbd>
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className="hidden h-5 items-center justify-center rounded-full border border-foreground/15 px-1.5 text-muted-foreground pointer-coarse:inline-flex"
+                          >
+                            <ArrowRightIcon className="size-3.5" />
+                          </span>
                         </button>
                       ) : undefined
                     }
