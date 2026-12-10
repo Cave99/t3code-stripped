@@ -1,6 +1,7 @@
 import { revertCodexThread } from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "../ContextHandoffBudget.ts";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
+import { repeatsAttachmentPrompt } from "./promptSuggestion.ts";
 import {
   mcpToolPresentation,
   type McpToolPresentation,
@@ -1943,7 +1944,7 @@ export function makeCodexAdapterV2(adapterOptions: CodexAdapterV2Options): Provi
             const suggestion = codexPromptSuggestionText(
               (yield* decodeCodexThreadSampleResponse(response)).text,
             );
-            if (suggestion === null) return;
+            if (suggestion === null || repeatsAttachmentPrompt(context.input, suggestion)) return;
             yield* emitProviderEvent({
               type: "prompt_suggestion.updated",
               driver: CODEX_PROVIDER,
