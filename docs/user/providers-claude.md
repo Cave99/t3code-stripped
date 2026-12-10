@@ -56,6 +56,18 @@ history for that message. The cache lasts about an hour on a Claude
 subscription and 5 minutes with an API key, Bedrock, or Vertex. See [commands and skills](./composer.md#commands-and-skills) for using
 composer commands.
 
+## Steer a running turn
+
+A message steered into a running Claude turn reaches Claude right away, even while
+a command or subagent Claude started is still running. That work moves to the
+background and keeps going, as if you pressed `Ctrl+B` in Claude Code, and Claude
+picks up its result when it finishes. Press Stop to end it instead.
+
+Changing the model, effort, or Fast mode applies to the running Claude session,
+including with a steer, without ending that background work. Turning thinking on
+or off, or switching to a model without effort levels, needs a new session, so
+wait for the work to finish or press Stop first.
+
 ## Usage limits
 
 If your Claude subscription runs out of usage mid-turn, the thread shows which

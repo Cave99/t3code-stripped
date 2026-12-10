@@ -422,6 +422,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   const events = yield* Queue.unbounded<ProviderAdapterV2Event>();
   const started: ProviderAdapterV2TurnInput[] = [];
   const steered: string[] = [];
+  const steeredSelections: Array<ModelSelection | undefined> = [];
   const capabilities = {
     ...CodexProviderCapabilitiesV2,
     turns: {
@@ -500,6 +501,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
           steerTurn: (turn) =>
             Effect.sync(() => {
               steered.push(turn.message.text);
+              steeredSelections.push(turn.modelSelection);
             }),
           interruptTurn: () => Effect.void,
           respondToRuntimeRequest: () => Effect.void,
@@ -557,15 +559,14 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
     yield* Fiber.join(running);
     return threadId;
   });
-  return { events, started, steered, layer, startFirstTurn };
+  return { events, started, steered, steeredSelections, layer, startFirstTurn };
 });
 
 it.effect("steers a changed turn-scoped selection into a provider that cannot restart", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { started, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
-        "steering-selection-change",
-      );
+      const { started, steered, steeredSelections, layer, startFirstTurn } =
+        yield* nextTurnSelectionHarness("steering-selection-change");
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -628,6 +629,8 @@ it.effect("steers a changed turn-scoped selection into a provider that cannot re
         yield* steer("steer-back", runSelection);
         const back = yield* orchestrator.getThreadProjection(threadId);
         assert.deepEqual(steered, ["steer-changed", "steer-reverted", "steer-back"]);
+        // The adapter gets each steer's selection so it can switch the live turn, and back.
+        assert.deepEqual(steeredSelections, [composerSelection, runSelection, runSelection]);
         assert.equal(back.thread.providerInstanceId, instanceId);
         assert.deepEqual(back.thread.modelSelection, runSelection);
       }).pipe(Effect.provide(layer));
