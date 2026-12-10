@@ -31,6 +31,16 @@ class TestAnimation {
   }
 }
 
+class TestRootElement {
+  readonly attributes = new Set<string>();
+  setAttribute(name: string) {
+    this.attributes.add(name);
+  }
+  removeAttribute(name: string) {
+    this.attributes.delete(name);
+  }
+}
+
 class TestElement {
   parentNode: TestElement | null = null;
   dataset: Record<string, string> = {};
@@ -48,6 +58,7 @@ class TestElement {
   getBoundingClientRect = () => rect(0, this.clientHeight);
   ownerDocument = {
     getSelection: () => null as TestSelection | null,
+    documentElement: new TestRootElement(),
   };
 
   contains(node: TestElement | null): boolean {
@@ -696,6 +707,10 @@ describe("assistant citation comment source lifecycle", () => {
     const first = source.mountComment();
     const second = source.mountComment();
     expect(source.commentHighlight()?.size).toBe(2);
+    // The comment ::highlight rule matches only while the root carries this marker.
+    const marked = () =>
+      source.root.ownerDocument.documentElement.attributes.has("data-citation-comment-highlights");
+    expect(marked()).toBe(true);
 
     first.cleanup();
     first.cleanup();
@@ -703,8 +718,10 @@ describe("assistant citation comment source lifecycle", () => {
     expect(source.commentHighlight()?.size).toBe(1);
     expect(source.commentHighlight()?.has(second.range)).toBe(true);
     expect(second.onUnavailable).not.toHaveBeenCalled();
+    expect(marked()).toBe(true);
     second.cleanup();
     expect(source.commentHighlight()).toBeUndefined();
+    expect(marked()).toBe(false);
   });
 
   it("does not delete a replacement highlight when an older editor closes", () => {

@@ -1792,6 +1792,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     const sql = yield* SqlClient.SqlClient;
 
     // For run upserts: a snapshot without `path` keeps the value another event recorded there.
+    // Start from the few owned provider threads; a thread can have a large settled node history.
+    const nodesOwningProviderThreads = (threadId: ThreadId) => sql`
+      SELECT owner.node_id
+      FROM orchestration_v2_projection_provider_threads AS owned
+        INDEXED BY orchestration_v2_projection_provider_threads_owner_idx
+      CROSS JOIN orchestration_v2_projection_nodes AS owner
+        ON owner.node_id = owned.owner_node_id
+      WHERE owned.owner_node_id IS NOT NULL AND owner.thread_id = ${threadId}
+    `;
+
     const keepRecordedRunField = (payload: Statement.Fragment, path: string) => sql`
       CASE
         WHEN json_type(excluded.payload_json, ${path}) IS NULL
@@ -3085,11 +3095,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             SELECT payload_json
             FROM orchestration_v2_projection_provider_threads
             WHERE thread_id = ${threadId}
-               OR owner_node_id IN (
-                 SELECT node_id
-                 FROM orchestration_v2_projection_nodes
-                 WHERE thread_id = ${threadId}
-               )
+               OR owner_node_id IN (${nodesOwningProviderThreads(threadId)})
                OR provider_thread_id IN (
                  SELECT provider_thread_id
                  FROM orchestration_v2_projection_subagents
@@ -4395,7 +4401,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               sql<PayloadRow>`SELECT payload_json FROM orchestration_v2_projection_provider_threads
             WHERE provider_thread_id = ${target.providerThreadId} AND (
               thread_id = ${threadId}
-              OR owner_node_id IN (SELECT node_id FROM orchestration_v2_projection_nodes WHERE thread_id = ${threadId})
+              OR owner_node_id IN (${nodesOwningProviderThreads(threadId)})
               OR provider_thread_id IN (SELECT provider_thread_id FROM orchestration_v2_projection_subagents WHERE thread_id = ${threadId})
             )`,
               sql<PayloadRow>`SELECT payload_json FROM orchestration_v2_projection_provider_turns
@@ -4649,7 +4655,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               sql<PayloadRow>`SELECT payload_json FROM orchestration_v2_projection_provider_threads
             WHERE provider_thread_id = ${run?.providerThreadId ?? null}
               AND (thread_id = ${threadId}
-                OR owner_node_id IN (SELECT node_id FROM orchestration_v2_projection_nodes WHERE thread_id = ${threadId})
+                OR owner_node_id IN (${nodesOwningProviderThreads(threadId)})
                 OR provider_thread_id IN (SELECT provider_thread_id FROM orchestration_v2_projection_subagents WHERE thread_id = ${threadId}))`,
               sql<{ readonly ordinal: number }>`SELECT ordinal_within_scope AS ordinal
             FROM orchestration_v2_projection_checkpoints
@@ -5295,22 +5301,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   AND plan.kind = 'proposed_plan'
                   AND plan.status = 'active'
               ) AS has_actionable_proposed_plan,
-              -- Per-run counts are kept by migration 63's triggers, so a long thread's
-              -- items are never walked to count them.
-              (
-                SELECT COALESCE(SUM(counts.item_count), 0)
-                FROM orchestration_v2_projection_turn_item_counts counts
-                LEFT JOIN orchestration_v2_projection_runs r
-                  ON r.run_id = counts.run_key
-                WHERE counts.thread_id = t.thread_id
-                  AND (counts.run_key = '' OR r.status <> 'rolled_back')
-              ) AS item_count,
-              (
-                SELECT COALESCE(SUM(counts.item_count), 0)
-                FROM orchestration_v2_projection_turn_item_counts counts
-                WHERE counts.thread_id = t.thread_id
-                  AND counts.run_key = ''
-              ) AS runless_item_count
+              -- Migration 67 keeps one total per thread (items without a run or with an
+              -- existing run), so only the thread's rolled-back runs are visited here and
+              -- settled history costs nothing.
+              COALESCE((
+                SELECT totals.item_count
+                FROM orchestration_v2_projection_thread_item_counts totals
+                WHERE totals.thread_id = t.thread_id
+              ), 0) - COALESCE((
+                SELECT SUM(counts.item_count)
+                FROM orchestration_v2_projection_runs r
+                  INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+                JOIN orchestration_v2_projection_turn_item_counts counts
+                  ON counts.thread_id = r.thread_id AND counts.run_key = r.run_id
+                WHERE r.thread_id = t.thread_id AND r.status = 'rolled_back'
+              ), 0) AS item_count,
+              COALESCE((
+                SELECT runless.item_count
+                FROM orchestration_v2_projection_turn_item_counts runless
+                WHERE runless.thread_id = t.thread_id AND runless.run_key = ''
+              ), 0) AS runless_item_count
             FROM orchestration_v2_projection_threads t
             -- The newest run not waiting in a held queue, matching latestUnheldRun.
             LEFT JOIN orchestration_v2_projection_runs presented ON presented.run_id = (

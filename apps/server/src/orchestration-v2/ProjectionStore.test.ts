@@ -609,6 +609,75 @@ it.layer(TestLayer)("ProjectionStoreV2", (it) => {
       assert.deepEqual(recovery?.restartCancelledBackgroundWork, work);
     }),
   );
+  it.effect("reads provider threads owned by the thread's nodes from the owned rows", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* addRolledBackRecoveryCandidate("owned-provider-thread");
+      const otherThreadId = yield* addRolledBackRecoveryCandidate("unowned-provider-thread");
+      const run = (yield* store.getThreadProjection(threadId)).runs[0]!;
+      const rootNodeId = run.rootNodeId!;
+      const now = yield* DateTime.now;
+      const ownerNodeId = NodeId.make("node:owned-provider-thread:subagent");
+      yield* store.apply({
+        id: EventId.make("event:owned-provider-thread:owner-node"),
+        type: "node.updated",
+        threadId,
+        runId: run.id,
+        nodeId: ownerNodeId,
+        driver,
+        occurredAt: now,
+        payload: {
+          id: ownerNodeId,
+          threadId,
+          runId: run.id,
+          rootNodeId,
+          parentNodeId: rootNodeId,
+          kind: "subagent",
+          status: "completed",
+          countsForRun: false,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          runtimeRequestId: null,
+          checkpointScopeId: null,
+          startedAt: now,
+          completedAt: now,
+        },
+      });
+      const ownedId = ProviderThreadId.make("provider-thread:owned-by-node");
+      yield* store.apply({
+        id: EventId.make("event:owned-provider-thread:provider-thread"),
+        type: "provider-thread.updated",
+        threadId,
+        driver,
+        occurredAt: now,
+        payload: {
+          id: ownedId,
+          // Stored under the child thread, so only node ownership links it to the parent.
+          appThreadId: ThreadId.make("thread:owned-provider-thread:child"),
+          driver,
+          providerInstanceId,
+          providerSessionId: null,
+          ownerNodeId,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 2,
+          lastRunOrdinal: null,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      const providerThreadIds = (threadId: ThreadId) =>
+        store
+          .getThreadRecords(threadId, ["providerThreads"])
+          .pipe(Effect.map((records) => records.providerThreads.map((row) => row.id)));
+      assert.include(yield* providerThreadIds(threadId), ownedId);
+      assert.notInclude(yield* providerThreadIds(otherThreadId), ownedId);
+    }),
+  );
   it.effect("limits turn-start history to the requested runs, including an empty selection", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
