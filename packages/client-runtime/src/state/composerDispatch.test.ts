@@ -15,6 +15,17 @@ describe("resolveComposerDispatchMode", () => {
     expect(resolveComposerDispatchMode({ running: true, alternateModifier: true })).toBe("queue");
   });
 
+  it("queues every send while the running turn cannot take a steer", () => {
+    for (const alternateModifier of [false, true]) {
+      expect(
+        resolveComposerDispatchMode({ running: true, alternateModifier, canSteer: false }),
+      ).toBe("queue");
+    }
+    expect(
+      resolveComposerDispatchMode({ running: false, alternateModifier: false, canSteer: false }),
+    ).toBe("auto");
+  });
+
   it("queues as the alternate action when restarting is the default", () => {
     expect(
       resolveComposerDispatchMode({
