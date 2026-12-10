@@ -6,6 +6,7 @@ import { isWorkspaceImagePreviewPath } from "@t3tools/shared/filePreview";
 import { normalizeClaudeTurnTokenUsage } from "../../provider/ClaudeTurnTokenUsage.ts";
 import {
   type CanUseTool,
+  type EffortLevel,
   forkSession as forkClaudeSession,
   type ForkSessionOptions,
   type ForkSessionResult,
@@ -75,6 +76,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -87,7 +89,10 @@ import * as Stream from "effect/Stream";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { planClaudeSkillDispatch } from "../../provider/Drivers/ClaudeSkillDispatch.ts";
 import { discoverClaudeSkills } from "../../provider/Drivers/ClaudeSkills.ts";
-import { compileClaudeModelSelection } from "../../claudeModelOptions.ts";
+import {
+  compileClaudeModelSelection,
+  type CompiledClaudeModelSelection,
+} from "../../claudeModelOptions.ts";
 import * as ServerConfig from "../../config.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import { expandHomePath } from "../../pathExpansion.ts";
@@ -347,7 +352,14 @@ export interface ClaudeAgentSdkQuerySession {
   readonly messages: Stream.Stream<SDKMessage, ClaudeAgentSdkQueryRunnerError>;
   readonly offer: (message: SDKUserMessage) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly setModel: (model: string) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
+  readonly applyFlagSettings?: (
+    settings: ClaudeFlagSettings,
+  ) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly stopTask?: (taskId: string) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
+  /** Moves the foreground task one tool call started to the background; false when none matched. */
+  readonly backgroundTasks?: (
+    toolUseId: string,
+  ) => Effect.Effect<boolean, ClaudeAgentSdkQueryRunnerError>;
   readonly interrupt: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly close: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
 }
@@ -365,6 +377,9 @@ export class ClaudeAgentSdkQueryRunnerError extends Schema.TaggedError<ClaudeAge
     return "Claude Agent SDK query failed.";
   }
 }
+
+// How long a steer waits for Claude to move its foreground tasks to the background.
+const CLAUDE_BACKGROUND_MOVE_TIMEOUT = "5 seconds";
 
 export class ClaudeBackgroundWorkBlocksQueryReplacementError extends Schema.TaggedError<ClaudeBackgroundWorkBlocksQueryReplacementError>()(
   "ClaudeBackgroundWorkBlocksQueryReplacementError",
@@ -422,6 +437,34 @@ function queryRunnerError(cause: unknown, method: string): ClaudeAgentSdkQueryRu
   return isClaudeAgentSdkQueryRunnerError(cause)
     ? cause
     : new ClaudeAgentSdkQueryRunnerError({ cause, method });
+}
+
+type ClaudeFlagSettings = Parameters<ClaudeQuery["applyFlagSettings"]>[0];
+
+/**
+ * Thinking is a launch flag, so only a new process can change it. Clearing an
+ * explicit effort also needs one: the live reset goes to the model default,
+ * while a new process reads the user's settings files.
+ */
+function canApplyClaudeSelectionLive(
+  live: CompiledClaudeModelSelection,
+  next: CompiledClaudeModelSelection,
+): boolean {
+  return (
+    live.settings.alwaysThinkingEnabled === next.settings.alwaysThinkingEnabled &&
+    (next.effort !== undefined || live.effort === undefined)
+  );
+}
+
+/** Flag settings that move a live process to `selection`; `null` clears a key it would not set. */
+function claudeLiveSelectionFlagSettings(
+  selection: CompiledClaudeModelSelection,
+): ClaudeFlagSettings {
+  return {
+    ...(selection.effort === undefined ? {} : { effortLevel: selection.effort as EffortLevel }),
+    fastMode: selection.settings.fastMode ?? null,
+    ultracode: selection.settings.ultracode ?? null,
+  };
 }
 
 function closeClaudeQuery(queryRuntime: ClaudeQuery) {
@@ -691,10 +734,20 @@ export const claudeAgentSdkQueryRunnerLiveLayer: Layer.Layer<
                 }),
               ),
             ),
+          applyFlagSettings: (settings) =>
+            Effect.tryPromise({
+              try: () => queryRuntime.applyFlagSettings(settings),
+              catch: (cause) => queryRunnerError(cause, "applyFlagSettings"),
+            }),
           stopTask: (taskId) =>
             Effect.tryPromise({
               try: () => queryRuntime.stopTask(taskId),
               catch: (cause) => queryRunnerError(cause, "stopTask"),
+            }),
+          backgroundTasks: (toolUseId) =>
+            Effect.tryPromise({
+              try: () => queryRuntime.backgroundTasks(toolUseId),
+              catch: (cause) => queryRunnerError(cause, "backgroundTasks"),
             }),
           interrupt: Effect.tryPromise({
             try: () => queryRuntime.interrupt(),
@@ -2778,7 +2831,9 @@ interface ClaudeLiveQueryContext {
   readonly nativeThreadId: string;
   readonly query: ClaudeAgentSdkQuerySession;
   readonly queryPolicyKey: string;
-  readonly selectionKey: string;
+  readonly queryPolicyKeyWithoutWorkspace: string;
+  // The selection this process runs now. Live changes update it.
+  selection: CompiledClaudeModelSelection;
   readonly closed: Deferred.Deferred<void, never>;
   // Whether this CLI process echoes a prompt's uuid on the first frame of
   // the turn answering it ("early") or only on its result. Learned from the
@@ -3145,6 +3200,10 @@ export function makeClaudeAdapterV2(
         }>({ userTurns: new Map(), reports: new Map() });
         // Subagents Claude started in the background. Only their ends wake the root.
         const backgroundedSubagentTaskIds = yield* Ref.make<ReadonlySet<string>>(new Set());
+        // Requests that move a foreground task to the background before a steer,
+        // by the tool call that started it. Claude may never answer one, so a
+        // later steer waits on it rather than asking again.
+        const backgroundMovesByToolUseId = new Map<string, Fiber.Fiber<void>>();
         // Subagents another subagent started (spawn_depth above 1). Claude
         // reports their end to the owning subagent, so it never wakes the root.
         const nestedSubagentTaskIds = yield* Ref.make<ReadonlySet<string>>(new Set());
@@ -7054,6 +7113,31 @@ export function makeClaudeAdapterV2(
           return false;
         });
 
+        const applySelectionLive = Effect.fnUntraced(function* (
+          live: ClaudeLiveQueryContext,
+          selection: CompiledClaudeModelSelection,
+        ) {
+          const applyFlagSettings = live.query.applyFlagSettings;
+          if (applyFlagSettings === undefined) return;
+          // Keep a launcher-selected model unless the model changed or a failed update left it unknown.
+          yield* (
+            live.selection.queryIdentity === "" ||
+            live.selection.apiModelId !== selection.apiModelId
+              ? live.query.setModel(selection.apiModelId)
+              : Effect.void
+          ).pipe(
+            Effect.andThen(applyFlagSettings(claudeLiveSelectionFlagSettings(selection))),
+            // A partial change leaves the process state unknown. A blank
+            // identity matches no selection, so the next turn sends both again.
+            Effect.tapError(() =>
+              Effect.sync(() => {
+                live.selection = { ...live.selection, queryIdentity: "" };
+              }),
+            ),
+          );
+          live.selection = selection;
+        });
+
         const openQuery = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           nativeThreadId: string,
@@ -7067,14 +7151,28 @@ export function makeClaudeAdapterV2(
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
-          const queryPolicyKey = claudeEffectiveQueryPolicyKey(
+          const openedQueryPolicyKey = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverrides,
             turnInput.runtimePolicy.workspace,
           );
+          const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
+            queryPolicy,
+            mcpOverrides,
+          );
           const compiledSelection = compileClaudeModelSelection(turnInput.modelSelection);
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
+          // A changed folder list alone must not end background work; a later process picks it up.
+          const queryPolicyKey =
+            existing !== null &&
+            existing.nativeThreadId === nativeThreadId &&
+            !existing.stopping &&
+            existing.queryPolicyKey !== openedQueryPolicyKey &&
+            existing.queryPolicyKeyWithoutWorkspace === queryPolicyKeyWithoutWorkspace &&
+            (yield* liveProcessRunsBackgroundWork(existing))
+              ? existing.queryPolicyKey
+              : openedQueryPolicyKey;
           // A continuation prompts nothing: it drains output the live process
           // already produced, so it keeps that process whatever its selection.
           if (
@@ -7082,8 +7180,21 @@ export function makeClaudeAdapterV2(
             existing.nativeThreadId === nativeThreadId &&
             (isClaudeProviderContinuationTurn(turnInput) ||
               (existing.queryPolicyKey === queryPolicyKey &&
-                existing.selectionKey === compiledSelection.queryIdentity))
+                existing.selection.queryIdentity === compiledSelection.queryIdentity))
           ) {
+            return existing;
+          }
+          // Model, effort, ultracode and fast mode change on the live process.
+          // A new process would kill its background agents and shells.
+          if (
+            existing !== null &&
+            existing.nativeThreadId === nativeThreadId &&
+            existing.queryPolicyKey === queryPolicyKey &&
+            !existing.stopping &&
+            existing.query.applyFlagSettings !== undefined &&
+            canApplyClaudeSelectionLive(existing.selection, compiledSelection)
+          ) {
+            yield* applySelectionLive(existing, compiledSelection);
             return existing;
           }
 
@@ -7205,8 +7316,9 @@ export function makeClaudeAdapterV2(
           const context: ClaudeLiveQueryContext = {
             nativeThreadId,
             query: querySession,
-            queryPolicyKey,
-            selectionKey: compiledSelection.queryIdentity,
+            queryPolicyKey: openedQueryPolicyKey,
+            queryPolicyKeyWithoutWorkspace,
+            selection: compiledSelection,
             closed,
             promptEchoMode: "unknown",
             stopping: false,
@@ -7531,6 +7643,92 @@ export function makeClaudeAdapterV2(
             ),
         );
 
+        // Claude Code holds a steer until a foreground task's tool call returns, and a
+        // "now" steer cancels a foreground subagent outright. Moving the root turn's
+        // foreground subagents and commands to the background (Ctrl+B) lets the steer
+        // through at once; they keep running and wake the thread when they end.
+        // Subagents' own tool calls stay put: they follow their owner.
+        const backgroundForegroundTasks = Effect.fnUntraced(function* (
+          live: ClaudeLiveQueryContext,
+          context: ActiveClaudeTurnContext,
+        ) {
+          const backgroundTasks = live.query.backgroundTasks;
+          if (backgroundTasks === undefined) return;
+          const foreground: Array<{
+            readonly toolUseId: string;
+            readonly subagentTaskId?: string;
+          }> = [];
+          for (const [taskId, subagent] of yield* Ref.get(sessionSubagentsByTaskId)) {
+            const toolUseId = subagent.runToolUseId;
+            if (
+              toolUseId === null ||
+              subagent.task.status !== "running" ||
+              subagent.task.parentNodeId !== subagent.rootNodeId ||
+              live.subagentsFromEarlierProcesses.has(subagent) ||
+              (yield* Ref.get(backgroundedSubagentTaskIds)).has(taskId) ||
+              // A nested launch whose owner was not known yet falls back to
+              // the root as its parent node; its spawn depth still marks it.
+              (yield* isNestedSubagentTask(taskId))
+            ) {
+              continue;
+            }
+            foreground.push({ toolUseId, subagentTaskId: taskId });
+          }
+          // Root commands still awaiting their result. One that never became a
+          // task matches nothing and is left alone.
+          for (const toolCall of context.toolCalls.values()) {
+            if (
+              toolCall.runId !== null &&
+              toolCall.classification.itemType === "command_execution"
+            ) {
+              foreground.push({ toolUseId: toolCall.nativeItemId });
+            }
+          }
+          for (const [toolUseId, move] of backgroundMovesByToolUseId) {
+            if (move.pollUnsafe() !== undefined) backgroundMovesByToolUseId.delete(toolUseId);
+          }
+          const moves: Array<Fiber.Fiber<void>> = [];
+          for (const { toolUseId, subagentTaskId } of foreground) {
+            const inFlight = backgroundMovesByToolUseId.get(toolUseId);
+            if (inFlight !== undefined) {
+              moves.push(inFlight);
+              continue;
+            }
+            // A moved command reaches the background roster through
+            // background_tasks_changed. A moved subagent is marked here so its
+            // end wakes the root like one Claude started in the background.
+            const move = yield* backgroundTasks(toolUseId).pipe(
+              Effect.flatMap((moved) =>
+                moved && subagentTaskId !== undefined
+                  ? Ref.get(sessionSubagentsByTaskId).pipe(
+                      Effect.flatMap((registry) =>
+                        registry.get(subagentTaskId)?.task.status === "running" &&
+                        // Not a later run of it that started meanwhile.
+                        registry.get(subagentTaskId)?.runToolUseId === toolUseId
+                          ? Ref.update(backgroundedSubagentTaskIds, (current) =>
+                              new Set(current).add(subagentTaskId),
+                            )
+                          : Effect.void,
+                      ),
+                    )
+                  : Effect.void,
+              ),
+              // Refused when the session disables background tasks; the steer still goes through.
+              Effect.catch((cause) =>
+                Effect.logWarning("orchestration-v2.claude-steer-background-task-failed", {
+                  toolUseId,
+                  cause,
+                }),
+              ),
+              Effect.forkIn(sessionScope),
+            );
+            backgroundMovesByToolUseId.set(toolUseId, move);
+            moves.push(move);
+          }
+          if (moves.length === 0) return;
+          yield* Fiber.joinAll(moves).pipe(Effect.timeoutOption(CLAUDE_BACKGROUND_MOVE_TIMEOUT));
+        });
+
         const steerTurn = Effect.fn("ClaudeAdapterV2.steerTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2SteerInput) {
             const existing = yield* Ref.get(queryContext);
@@ -7547,10 +7745,25 @@ export function makeClaudeAdapterV2(
                 detail: `Claude provider turn ${turnInput.providerTurnId} is not the active turn.`,
               });
             }
+            // A selection sent with the steer applies to the running turn when the live process can switch to it.
+            const steerSelection =
+              turnInput.modelSelection === undefined
+                ? undefined
+                : compileClaudeModelSelection(turnInput.modelSelection);
+            const liveSteerSelection =
+              steerSelection !== undefined &&
+              existing.query.applyFlagSettings !== undefined &&
+              existing.selection.queryIdentity !== steerSelection.queryIdentity &&
+              canApplyClaudeSelectionLive(existing.selection, steerSelection)
+                ? steerSelection
+                : undefined;
             const userMessage = yield* makeClaudeUserMessageWithAttachments({
               text: applyClaudePromptEffortPrefix(
                 turnInput.message.text,
-                compileClaudeModelSelection(currentTurn.input.modelSelection).promptEffort,
+                (
+                  liveSteerSelection ??
+                  compileClaudeModelSelection(currentTurn.input.modelSelection)
+                ).promptEffort,
               ),
               attachments: turnInput.message.attachments,
               priority: "now",
@@ -7558,6 +7771,22 @@ export function makeClaudeAdapterV2(
               fileSystem,
               skillNames: yield* userInvocableSkillNames(currentTurn.input.runtimePolicy.cwd),
             });
+            yield* backgroundForegroundTasks(existing, currentTurn);
+            if (liveSteerSelection !== undefined) {
+              yield* applySelectionLive(existing, liveSteerSelection);
+            }
+            // The turn can end while the moves or the selection change are answered.
+            // A steer offered then would start a new turn the orchestrator never
+            // asked for, so the steer fails and the orchestrator starts the follow-up turn.
+            if (
+              (yield* Ref.get(activeTurn))?.providerTurnId !== turnInput.providerTurnId ||
+              (yield* Ref.get(queryContext)) !== existing
+            ) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: CLAUDE_PROVIDER,
+                detail: `Claude provider turn ${turnInput.providerTurnId} ended before the steer was sent.`,
+              });
+            }
             yield* Ref.update(steeredTurns, (current) => {
               const next = new Set(current);
               next.add(turnInput.providerTurnId);
