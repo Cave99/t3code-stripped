@@ -1115,6 +1115,8 @@ export function encodeGraphQlRequestJson(input: {
 
 /** The body of `POST /repos/{owner}/{repo}/pulls/{number}/reviews`, which sends a review whole. */
 const ReviewSubmissionSchema = Schema.Struct({
+  /** Pins the review to this head commit; absent reviews whatever the head is now. */
+  commit_id: Schema.optionalKey(Schema.String),
   event: Schema.Literals(["COMMENT", "APPROVE", "REQUEST_CHANGES"]),
   body: Schema.String,
   comments: Schema.Array(
@@ -1171,8 +1173,10 @@ export function buildReviewSubmissionJson(input: {
   readonly verdict: PullRequestReviewVerdict;
   readonly body: string;
   readonly comments: ReadonlyArray<PullRequestReviewCommentDraft>;
+  readonly commitId?: string | undefined;
 }): string {
   return encodeReviewSubmission({
+    ...(input.commitId === undefined ? {} : { commit_id: input.commitId }),
     event: REVIEW_EVENTS[input.verdict],
     body: input.body,
     comments: input.comments.map((comment) => ({

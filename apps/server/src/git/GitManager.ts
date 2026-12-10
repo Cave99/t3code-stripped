@@ -98,6 +98,16 @@ export type GitBranchPullRequest = NonNullable<VcsStatusResult["pr"]> & {
   readonly headSha?: string | null;
 };
 
+export interface GitCreatePullRequestResult {
+  readonly status: "created" | "opened_existing";
+  /** Absent when the host accepted the PR but did not list it back yet. */
+  readonly url?: string;
+  readonly number?: number;
+  readonly baseBranch: string;
+  readonly headBranch: string;
+  readonly title: string;
+}
+
 interface SourceControlTextGenerationSettings {
   readonly modelSelection: ModelSelection;
   readonly style: SourceControlWritingStyleSettings;
@@ -144,6 +154,25 @@ export class GitManager extends Context.Service<
       input: GitRunStackedActionInput,
       options?: GitRunStackedActionOptions,
     ) => Effect.Effect<GitRunStackedActionResult, GitManagerServiceError>;
+    /** Opens a PR for the checkout's pushed branch, or returns the one already open. */
+    readonly createPullRequest: (input: {
+      readonly cwd: string;
+      readonly title: string;
+      readonly body: string;
+      readonly baseBranch?: string | undefined;
+      /** Opens a new PR as a draft; an already open PR is returned as it is. */
+      readonly draft?: boolean | undefined;
+    }) => Effect.Effect<GitCreatePullRequestResult, GitManagerServiceError>;
+    /**
+     * Whether this checkout holds `commit` and last saw its remotes hold `branch` at a different
+     * commit: a cached PR head its own push has since left behind. A shell `git push` clears no
+     * cache, but it moves the remote-tracking ref.
+     */
+    readonly remoteBranchLeftCommit: (input: {
+      readonly cwd: string;
+      readonly branch: string;
+      readonly commit: string;
+    }) => Effect.Effect<boolean>;
   }
 >()("t3/git/GitManager") {}
 
@@ -2105,11 +2134,21 @@ export const make = Effect.gen(function* () {
     };
   });
 
-  const runPrStep = Effect.fn("runPrStep")(function* (
-    settings: SourceControlTextGenerationSettings,
+  const openPrFromBranch = Effect.fn("openPrFromBranch")(function* <E>(
     cwd: string,
     fallbackBranch: string | null,
     emit: GitActionProgressEmitter,
+    options: {
+      readonly requestedBase?: string | undefined;
+      readonly draft?: boolean | undefined;
+      /** Refuses a branch with commits its upstream lacks, which the PR would leave out. */
+      readonly requirePushed?: boolean;
+    },
+    content: (input: {
+      readonly kind: SourceControlProviderKind;
+      readonly baseBranch: string;
+      readonly headBranch: string;
+    }) => Effect.Effect<{ readonly title: string; readonly body: string }, E>,
   ) {
     const provider = yield* sourceControlProvider(cwd);
     const terms = getChangeRequestTerminologyForKind(provider.kind);
@@ -2147,30 +2186,21 @@ export const make = Effect.gen(function* () {
       };
     }
 
-    const baseBranch = yield* resolveBaseBranch(cwd, branch, details.upstreamRef, headContext);
-    yield* emit({
-      kind: "phase_started",
-      phase: "pr",
-      label: `Generating ${terms.shortLabel} content...`,
-    });
-    const baseRangeRef = yield* resolveBaseRangeRef(cwd, baseBranch);
-    const rangeContext = yield* gitCore.readRangeContext(cwd, baseRangeRef);
-    const policy = yield* resolveStylePolicy(cwd, settings);
-    const changeRequestTemplate =
-      settings.style.followChangeRequestTemplates && provider.kind === "github"
-        ? Option.getOrUndefined(yield* detectPrTemplate(cwd, baseRangeRef, gitCore.execute))
-        : undefined;
-
-    const generated = yield* textGeneration.generatePrContent({
-      cwd,
+    // A PR opened from the remote branch would leave out commits not pushed yet.
+    if (options.requirePushed === true && details.aheadCount > 0) {
+      return yield* new GitManagerError({
+        operation: "runPrStep",
+        cwd,
+        detail: `The branch has ${details.aheadCount} unpushed commit${details.aheadCount === 1 ? "" : "s"}. Push before opening the PR.`,
+      });
+    }
+    const baseBranch =
+      options.requestedBase ??
+      (yield* resolveBaseBranch(cwd, branch, details.upstreamRef, headContext));
+    const generated = yield* content({
+      kind: provider.kind,
       baseBranch,
       headBranch: headContext.headBranch,
-      commitSummary: limitContext(rangeContext.commitSummary, 20_000),
-      diffSummary: limitContext(rangeContext.diffSummary, 20_000),
-      diffPatch: limitContext(rangeContext.diffPatch, 60_000),
-      ...(changeRequestTemplate ? { changeRequestTemplate } : {}),
-      ...(policy ? { policy } : {}),
-      modelSelection: settings.modelSelection,
     });
 
     const bodyFile = path.join(
@@ -2200,6 +2230,7 @@ export const make = Effect.gen(function* () {
         headSelector: headContext.preferredHeadSelector,
         title: generated.title,
         bodyFile,
+        ...(options.draft === true ? { draft: true } : {}),
       })
       .pipe(Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)));
 
@@ -2222,6 +2253,88 @@ export const make = Effect.gen(function* () {
       title: created.title,
     };
   });
+
+  const runPrStep = (
+    settings: SourceControlTextGenerationSettings,
+    cwd: string,
+    fallbackBranch: string | null,
+    emit: GitActionProgressEmitter,
+  ) =>
+    openPrFromBranch(cwd, fallbackBranch, emit, {}, ({ kind, baseBranch, headBranch }) =>
+      Effect.gen(function* () {
+        const terms = getChangeRequestTerminologyForKind(kind);
+        yield* emit({
+          kind: "phase_started",
+          phase: "pr",
+          label: `Generating ${terms.shortLabel} content...`,
+        });
+        const baseRangeRef = yield* resolveBaseRangeRef(cwd, baseBranch);
+        const rangeContext = yield* gitCore.readRangeContext(cwd, baseRangeRef);
+        const policy = yield* resolveStylePolicy(cwd, settings);
+        const changeRequestTemplate =
+          settings.style.followChangeRequestTemplates && kind === "github"
+            ? Option.getOrUndefined(yield* detectPrTemplate(cwd, baseRangeRef, gitCore.execute))
+            : undefined;
+        return yield* textGeneration.generatePrContent({
+          cwd,
+          baseBranch,
+          headBranch,
+          commitSummary: limitContext(rangeContext.commitSummary, 20_000),
+          diffSummary: limitContext(rangeContext.diffSummary, 20_000),
+          diffPatch: limitContext(rangeContext.diffPatch, 60_000),
+          ...(changeRequestTemplate ? { changeRequestTemplate } : {}),
+          ...(policy ? { policy } : {}),
+          modelSelection: settings.modelSelection,
+        });
+      }),
+    );
+
+  const createPullRequest: GitManager["Service"]["createPullRequest"] = Effect.fn(
+    "GitManager.createPullRequest",
+  )(function* (input) {
+    const result = yield* openPrFromBranch(
+      input.cwd,
+      null,
+      () => Effect.void,
+      { requestedBase: input.baseBranch, draft: input.draft, requirePushed: true },
+      () => Effect.succeed({ title: input.title, body: input.body }),
+    );
+    // The thread's branch PR comes from status, which may hold the lookup from before.
+    if (result.status === "created") yield* invalidateStatus(input.cwd);
+    return result;
+  });
+
+  // A commit the checkout never fetched is someone else's push, which is newer than its view.
+  const remoteBranchLeftCommit: GitManager["Service"]["remoteBranchLeftCommit"] = Effect.fn(
+    "GitManager.remoteBranchLeftCommit",
+  )(
+    function* ({ cwd, branch, commit }) {
+      if (!/^[0-9a-f]{7,64}$/i.test(commit)) return false;
+      const remoteNames = yield* readLookupRemotes(
+        cwd,
+        "GitManager.remoteBranchLeftCommit.remotes",
+      );
+      if (remoteNames.length === 0) return false;
+      const refs = new Set(remoteNames.map((name) => `refs/remotes/${name}/${branch}`));
+      const listed = yield* gitCore.execute({
+        operation: "GitManager.remoteBranchLeftCommit",
+        cwd,
+        args: ["for-each-ref", "--format=%(refname)%00%(objectname)", ...refs],
+        timeoutMs: 5_000,
+      });
+      // for-each-ref also lists refs below a pattern, such as origin/feature/x for feature.
+      const tracked = listed.stdout
+        .split("\n")
+        .map((line) => line.trim().split("\u0000"))
+        .flatMap(([ref, oid]) => (ref !== undefined && oid && refs.has(ref) ? [oid] : []));
+      if (tracked.length === 0 || tracked.some((oid) => oid.startsWith(commit.toLowerCase()))) {
+        return false;
+      }
+      yield* gitCore.resolveCommit({ cwd, revision: commit });
+      return true;
+    },
+    Effect.orElseSucceed(() => false),
+  );
 
   const localStatus: GitManager["Service"]["localStatus"] = Effect.fn("localStatus")(
     function* (input) {
@@ -3164,6 +3277,8 @@ export const make = Effect.gen(function* () {
     resolvePullRequest,
     preparePullRequestThread,
     runStackedAction,
+    createPullRequest,
+    remoteBranchLeftCommit,
   });
 });
 

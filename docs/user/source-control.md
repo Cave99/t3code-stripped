@@ -77,6 +77,11 @@ Press **Escape** before releasing to cancel. Failed closes stay in the list so y
 GitHub supports auto-merge while checks are outstanding, approving waiting fork workflows, and
 opening a revert pull request for a merged change.
 
+Agents can also read, open, update, review, reply on, and merge pull requests in the thread's
+repository, and read or re-run failed checks, through C3 Code's own tools. They use the same `gh`
+sign-in as the Pull requests page. An agent merges or approves only the commit it last read: if
+someone pushed since, the action is refused.
+
 ### Mark files as viewed
 
 Tick a file off in the **Code** tab once you have read it and it collapses; the toolbar keeps a

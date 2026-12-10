@@ -4975,3 +4975,121 @@ it.effect.each([
       assert.deepStrictEqual(calls, [expected]);
     }),
 );
+
+it.effect("pins a merge to the head the agent read, abbreviated or not", () =>
+  Effect.gen(function* () {
+    let pinned: string | undefined;
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakeProvider("github", {
+          getChangeRequest: () =>
+            Effect.succeed({ ...hostedChangeRequest(""), headSha: "abc1234def5678" }),
+          runAction: (input) => {
+            pinned = input.expectedHeadSha;
+            return Effect.void;
+          },
+        }),
+      ],
+    });
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+
+    yield* service.runAction({ ...reference, action: "merge", expectedHeadSha: "abc1234" });
+    assert.strictEqual(pinned, "abc1234def5678");
+
+    const moved = yield* Effect.exit(
+      service.runAction({ ...reference, action: "merge", expectedHeadSha: "0000000" }),
+    );
+    assert.isTrue(
+      Exit.isFailure(moved) &&
+        String(Cause.squash(moved.cause)).includes("head is now abc1234def5678"),
+    );
+  }),
+);
+
+it.effect("reads the failing checks' logs, a few at a time, or the one named", () =>
+  Effect.gen(function* () {
+    const read: Array<ReadonlyArray<string>> = [];
+    const failing = Array.from({ length: 7 }, (_, index) => ({
+      name: `job ${index}`,
+      status: "failure" as const,
+      description: null,
+      url: `https://github.com/acme/web/actions/runs/1/job/${index}`,
+    }));
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakeProvider("github", {
+          getChangeRequest: () =>
+            Effect.succeed({
+              ...hostedChangeRequest(""),
+              checks: [
+                ...failing,
+                { name: "lint", status: "success", description: null, url: null },
+              ],
+            }),
+          getCheckLogs: (input) => {
+            read.push(input.checks.map((check) => check.name));
+            return Effect.succeed(
+              input.checks.map((check) => ({
+                ...check,
+                log: "boom",
+                truncated: false,
+                detail: null,
+              })),
+            );
+          },
+        }),
+      ],
+    });
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+
+    const logs = yield* service.checkLogs({ ...reference, tailLines: 50 });
+    assert.deepStrictEqual(read, [["job 0", "job 1", "job 2", "job 3", "job 4"]]);
+    assert.strictEqual(logs.length, 7);
+    assert.strictEqual(logs[6]?.log, null);
+
+    yield* service.checkLogs({ ...reference, check: "LINT", tailLines: 50 });
+    assert.deepStrictEqual(read[1], ["lint"]);
+
+    const missing = yield* Effect.exit(
+      service.checkLogs({ ...reference, check: "deploy", tailLines: 50 }),
+    );
+    assert.isTrue(Exit.isFailure(missing));
+  }),
+);
+
+it.effect("re-runs only failed checks and finds none to re-run on a green PR", () =>
+  Effect.gen(function* () {
+    let asked: ReadonlyArray<string> | null = null;
+    let status: "failure" | "success" = "failure";
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakeProvider("github", {
+          getChangeRequest: () =>
+            Effect.succeed({
+              ...hostedChangeRequest(""),
+              checks: [{ name: "test", status, description: null, url: "https://x/job/1" }],
+            }),
+          rerunChecks: (input) => {
+            asked = input.checks.map((check) => check.name);
+            return Effect.succeed(
+              input.checks.map((check) => ({ name: check.name, rerun: true, detail: null })),
+            );
+          },
+        }),
+      ],
+    });
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+
+    const rerun = yield* service.rerunChecks(reference);
+    assert.deepStrictEqual(asked, ["test"]);
+    assert.deepStrictEqual(rerun, [{ name: "test", rerun: true, detail: null }]);
+
+    status = "success";
+    asked = null;
+    assert.deepStrictEqual(yield* service.rerunChecks(reference), []);
+    assert.strictEqual(asked, null);
+  }),
+);

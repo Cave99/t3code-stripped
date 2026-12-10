@@ -69,6 +69,26 @@ export function t3ToolResultIndicatesFailure(output: unknown): boolean {
   return readResult(output).failed;
 }
 
+// A row's static past-tense verb ("Opened a pull request") is wrong when the call reports another outcome.
+export function t3ToolOutcomeLabel(
+  action: T3McpToolSummaryAction,
+  call: T3ToolSummaryCall,
+): string | undefined {
+  if (action !== "create-pr" && action !== "merge-pr" && action !== "ci-rerun") return undefined;
+  const output = readResult(call.output).data;
+  const contradicted =
+    action === "create-pr"
+      ? output?.created === false
+      : action === "merge-pr"
+        ? typeof output?.state !== "string"
+          ? readInput(call.input)?.auto === true
+          : output.state !== "merged"
+        : Array.isArray(output?.checks) &&
+          (output.checks.length === 0 ||
+            output.checks.some((check) => asRecord(check)?.rerun !== true));
+  return contradicted ? summarizeT3ToolCalls(action, [call]).label : undefined;
+}
+
 function countEntities(ids: ReadonlyArray<string | undefined>): number {
   return (
     new Set(ids.filter((value) => value !== undefined)).size +
@@ -94,7 +114,7 @@ export function summarizeT3ToolCalls(
     };
   });
   const completed = results.filter((call) => call.outcome === "completed");
-  const failedCount = results.filter((call) => call.outcome === "failed").length;
+  let failedCount = results.filter((call) => call.outcome === "failed").length;
   const selected = completed.length > 0 ? completed : results;
   const times = quantity(selected.length, "time");
   const phrase = (past: string, infinitive: string, object: string) =>
@@ -389,6 +409,82 @@ export function summarizeT3ToolCalls(
         `linked pull requests${selected.length === 1 ? "" : ` ${times}`}`,
       );
       break;
+    case "read-pr":
+      label = phrase("Read", "read", quantity(selected.length, "pull request"));
+      break;
+    case "list-repo-prs":
+      label = phrase("Listed", "list", `pull requests ${times}`);
+      break;
+    case "create-pr": {
+      // An open PR for the branch is returned rather than duplicated.
+      const existing = selected.filter((call) => call.output?.created === false).length;
+      const opened = selected.length - existing;
+      label =
+        completed.length === 0
+          ? `Tried to open ${quantity(selected.length, "pull request")}`
+          : opened === 0
+            ? `Found ${quantity(existing, "open pull request")}`
+            : existing === 0
+              ? `Opened ${quantity(opened, "pull request")}`
+              : `Opened ${quantity(opened, "pull request")}, found ${existing} open`;
+      break;
+    }
+    case "update-pr":
+      label = phrase("Updated", "update", quantity(selected.length, "pull request"));
+      break;
+    case "respond-pr":
+      label = phrase("Responded", "respond", `on pull requests ${times}`);
+      break;
+    case "review-pr":
+      label = phrase("Reviewed", "review", quantity(selected.length, "pull request"));
+      break;
+    case "merge-pr": {
+      // Auto-merge and merge queues leave the PR open until it lands; null state was not read back.
+      const queued = selected.filter((call) =>
+        typeof call.output?.state !== "string"
+          ? call.input?.auto === true
+          : call.output.state !== "merged",
+      ).length;
+      const merged = selected.length - queued;
+      label =
+        completed.length === 0
+          ? `Tried to merge ${quantity(selected.length, "pull request")}`
+          : merged === 0
+            ? `Queued ${quantity(queued, "pull request")} to merge`
+            : queued === 0
+              ? `Merged ${quantity(merged, "pull request")}`
+              : `Merged ${quantity(merged, "pull request")}, queued ${queued}`;
+      break;
+    }
+    case "ci-logs":
+      label = phrase("Read", "read", `CI logs ${times}`);
+      break;
+    case "ci-rerun": {
+      // A host can refuse a check it cannot re-run, such as one outside its CI.
+      const outcomes = selected.flatMap((call) =>
+        Array.isArray(call.output?.checks)
+          ? call.output.checks.map((check) => asRecord(check)?.rerun === true)
+          : [],
+      );
+      const rerun = outcomes.filter(Boolean).length;
+      const refused = outcomes.length - rerun;
+      failedCount += refused;
+      if (completed.length === 0) {
+        label = `Tried to re-run CI ${times}`;
+      } else if (outcomes.length === 0) {
+        // An empty list means no check had failed, so nothing was asked of the host.
+        label = selected.some((call) => Array.isArray(call.output?.checks))
+          ? "Found no failed checks to re-run"
+          : `Re-ran CI ${times}`;
+      } else if (rerun === 0) {
+        label = `Could not re-run ${quantity(refused, "check")}`;
+      } else if (refused === 0) {
+        label = `Re-ran ${quantity(rerun, "check")}`;
+      } else {
+        label = `Re-ran ${quantity(rerun, "check")}, ${refused} refused`;
+      }
+      break;
+    }
     case "browser":
       label = phrase("Used", "use", `browser ${times}`);
       break;
