@@ -5301,22 +5301,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   AND plan.kind = 'proposed_plan'
                   AND plan.status = 'active'
               ) AS has_actionable_proposed_plan,
-              -- Per-run counts are kept by migration 63's triggers, so a long thread's
-              -- items are never walked to count them.
-              (
-                SELECT COALESCE(SUM(counts.item_count), 0)
-                FROM orchestration_v2_projection_turn_item_counts counts
-                LEFT JOIN orchestration_v2_projection_runs r
-                  ON r.run_id = counts.run_key
-                WHERE counts.thread_id = t.thread_id
-                  AND (counts.run_key = '' OR r.status <> 'rolled_back')
-              ) AS item_count,
-              (
-                SELECT COALESCE(SUM(counts.item_count), 0)
-                FROM orchestration_v2_projection_turn_item_counts counts
-                WHERE counts.thread_id = t.thread_id
-                  AND counts.run_key = ''
-              ) AS runless_item_count
+              -- Migration 67 keeps one total per thread (items without a run or with an
+              -- existing run), so only the thread's rolled-back runs are visited here and
+              -- settled history costs nothing.
+              COALESCE((
+                SELECT totals.item_count
+                FROM orchestration_v2_projection_thread_item_counts totals
+                WHERE totals.thread_id = t.thread_id
+              ), 0) - COALESCE((
+                SELECT SUM(counts.item_count)
+                FROM orchestration_v2_projection_runs r
+                  INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+                JOIN orchestration_v2_projection_turn_item_counts counts
+                  ON counts.thread_id = r.thread_id AND counts.run_key = r.run_id
+                WHERE r.thread_id = t.thread_id AND r.status = 'rolled_back'
+              ), 0) AS item_count,
+              COALESCE((
+                SELECT runless.item_count
+                FROM orchestration_v2_projection_turn_item_counts runless
+                WHERE runless.thread_id = t.thread_id AND runless.run_key = ''
+              ), 0) AS runless_item_count
             FROM orchestration_v2_projection_threads t
             -- The newest run not waiting in a held queue, matching latestUnheldRun.
             LEFT JOIN orchestration_v2_projection_runs presented ON presented.run_id = (
